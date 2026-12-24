@@ -1,0 +1,10 @@
+[package]
+name = "droidnest-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The platform-independent runtime core for DroidNest"
+
+[lib]
+name = "droidnest_runtime"
+path = "src/lib.rs"

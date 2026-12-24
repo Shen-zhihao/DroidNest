@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Swift package
+        working-directory: macOS
+        run: swift test
+  rust:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Rust formatting
+        working-directory: runtime
+        run: cargo fmt --check
+      - name: Test Rust runtime
+        working-directory: runtime
+        run: cargo test
