@@ -58,6 +58,10 @@ const OP_PACKED_SWITCH: u8 = 0x2b;
 const OP_SPARSE_SWITCH: u8 = 0x2c;
 const OP_IF_EQZ: u8 = 0x38;
 const OP_IF_NEZ: u8 = 0x39;
+const OP_IF_LTZ: u8 = 0x3a;
+const OP_IF_GEZ: u8 = 0x3b;
+const OP_IF_GTZ: u8 = 0x3c;
+const OP_IF_LEZ: u8 = 0x3d;
 const OP_IF_EQ: u8 = 0x32;
 const OP_IF_NE: u8 = 0x33;
 const OP_IF_LT: u8 = 0x34;
@@ -529,10 +533,15 @@ fn execute_method(
                 let _ = get_register(&registers, register)?;
                 program_counter += 2;
             }
-            OP_INSTANCE_OF | OP_ARRAY_LENGTH => {
+            OP_INSTANCE_OF => {
                 let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
                 set_register(&mut registers, destination, RegisterValue::Int(0))?;
                 program_counter += 2;
+            }
+            OP_ARRAY_LENGTH => {
+                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                set_register(&mut registers, destination, RegisterValue::Int(0))?;
+                program_counter += 1;
             }
             OP_MONITOR_ENTER | OP_MONITOR_EXIT => {
                 program_counter += 1;
@@ -641,14 +650,21 @@ fn execute_method(
                     program_counter += 2;
                 }
             }
-            OP_IF_EQZ | OP_IF_NEZ => {
+            OP_IF_EQZ | OP_IF_NEZ | OP_IF_LTZ | OP_IF_GEZ | OP_IF_GTZ | OP_IF_LEZ => {
                 let register = usize::from((instruction >> 8) as u8);
                 let value = get_register(&registers, register)?;
-                let is_zero = matches!(value, RegisterValue::Int(0));
-                let should_branch = if opcode == OP_IF_EQZ {
-                    is_zero
-                } else {
-                    !is_zero
+                let value = match value {
+                    RegisterValue::Int(value) => value,
+                    _ => 0,
+                };
+                let should_branch = match opcode {
+                    OP_IF_EQZ => value == 0,
+                    OP_IF_NEZ => value != 0,
+                    OP_IF_LTZ => value < 0,
+                    OP_IF_GEZ => value >= 0,
+                    OP_IF_GTZ => value > 0,
+                    OP_IF_LEZ => value <= 0,
+                    _ => false,
                 };
                 let offset = i16::from_le_bytes(
                     code.instructions
