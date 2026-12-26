@@ -66,6 +66,7 @@ const OP_INVOKE_DIRECT: u8 = 0x70;
 const OP_INVOKE_SUPER: u8 = 0x6f;
 const OP_INVOKE_VIRTUAL: u8 = 0x6e;
 const OP_INVOKE_STATIC: u8 = 0x71;
+const OP_INVOKE_INTERFACE: u8 = 0x72;
 const OP_INVOKE_VIRTUAL_RANGE: u8 = 0x74;
 const OP_INVOKE_SUPER_RANGE: u8 = 0x75;
 const OP_INVOKE_DIRECT_RANGE: u8 = 0x76;
@@ -585,6 +586,7 @@ fn execute_method(
             | OP_INVOKE_SUPER
             | OP_INVOKE_STATIC
             | OP_INVOKE_VIRTUAL
+            | OP_INVOKE_INTERFACE
             | OP_INVOKE_VIRTUAL_RANGE
             | OP_INVOKE_SUPER_RANGE
             | OP_INVOKE_DIRECT_RANGE
@@ -845,7 +847,10 @@ fn invoke_bridge(
         )?;
         return Ok(None);
     }
-    if opcode == OP_INVOKE_VIRTUAL || opcode == OP_INVOKE_VIRTUAL_RANGE {
+    if opcode == OP_INVOKE_VIRTUAL
+        || opcode == OP_INVOKE_VIRTUAL_RANGE
+        || opcode == OP_INVOKE_INTERFACE
+    {
         match method_name {
             "getWindow" => {
                 return Ok(Some(RegisterValue::Instance {
@@ -1038,7 +1043,7 @@ fn invoke_bridge(
             && let Some(RegisterValue::Instance { class_name }) = arguments.get(1)
             && let Some(class) = dex.find_class(class_name)
         {
-            let lambda_method = ["invoke", "invokeSuspend"]
+            let lambda_method = ["invoke", "invokeSuspend", "m"]
                 .iter()
                 .find_map(|name| class.find_method(name));
             if let Some(lambda_method) = lambda_method
@@ -1087,8 +1092,22 @@ fn invoke_bridge(
         )));
         return Ok(Some(RegisterValue::Object));
     }
+    let dispatch_class_name = if (opcode == OP_INVOKE_VIRTUAL
+        || opcode == OP_INVOKE_VIRTUAL_RANGE
+        || opcode == OP_INVOKE_INTERFACE)
+        && let Some(RegisterValue::Instance { class_name }) = arguments.first()
+        && dex
+            .find_class(class_name)
+            .and_then(|class| class.find_method(method_name))
+            .and_then(|method| method.code.as_ref())
+            .is_some()
+    {
+        class_name.clone()
+    } else {
+        class_name.to_string()
+    };
     let has_internal_code = dex
-        .find_class(class_name)
+        .find_class(dispatch_class_name.as_str())
         .and_then(|class| class.find_method(method_name))
         .and_then(|method| method.code.as_ref())
         .is_some();
@@ -1096,25 +1115,30 @@ fn invoke_bridge(
         return Err(InterpreterError::ExecutionLimit);
     }
     if call_depth < 8
-        && let Some(class) = dex.find_class(class_name)
+        && let Some(class) = dex.find_class(dispatch_class_name.as_str())
         && let Some(method) = class.find_method(method_name)
         && let Some(code) = method.code.as_ref()
     {
-        let owner_class_name =
-            descriptor_to_class_name(class_name).unwrap_or_else(|| class_name.to_string());
+        let owner_class_name = descriptor_to_class_name(dispatch_class_name.as_str())
+            .unwrap_or_else(|| dispatch_class_name.clone());
+        let nested_arguments = if method.access_flags & 0x0008 != 0 {
+            arguments.get(1..).unwrap_or(&[])
+        } else {
+            arguments.as_slice()
+        };
         let nested = match execute_method(
             dex,
             code,
             &owner_class_name,
             call_depth + 1,
-            &arguments,
+            nested_arguments,
             resources,
             call_trace,
             compose_content_active,
         ) {
             Ok(nested) => nested,
             Err(error) => {
-                let operation = format!("{}->{}", class_name, method_name);
+                let operation = format!("{}->{}", dispatch_class_name, method_name);
                 *root_view = Some(BasicView::diagnostic_with_operation(
                     "Activity 已启动",
                     format!("{operation} 执行失败：{error}"),
@@ -1139,6 +1163,7 @@ fn invoke_bridge(
             | OP_INVOKE_SUPER
             | OP_INVOKE_STATIC
             | OP_INVOKE_VIRTUAL
+            | OP_INVOKE_INTERFACE
             | OP_INVOKE_VIRTUAL_RANGE
             | OP_INVOKE_SUPER_RANGE
             | OP_INVOKE_DIRECT_RANGE
