@@ -15,6 +15,7 @@
 - [Architecture](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/architecture.md)
 - [Runtime protocol](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/runtime-protocol.md)
 - [Roadmap](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/roadmap.md)
+- [Runtime status](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/progress/2026-12-26-runtime-status.md)
 - [Rust runtime README](https://github.com/Shen-zhihao/DroidNest/blob/main/runtime/README.md)
 
 ## Code map

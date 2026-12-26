@@ -4,7 +4,7 @@ This matrix records observed local verification. A green package inspection does
 
 | APK | Package / version | DEX | Launch Activity | Lifecycle | View result | Input | Storage / network | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Airhand 1.0.3 | `app.likedesk.pro.test` / `1.0.3` | `037`, single `classes.dex` | `app.airhand.android.ui.tv.TvActivity` after launcher redirect | `created → started → resumed → paused → stopped → destroyed` | Compose compatibility diagnostic View, first reported operation `LW/q;->s` | Unverified | Unverified | Package and runtime session verified |
+| Airhand 1.0.3 | `app.likedesk.pro.test` / `1.0.3` | `037`, single `classes.dex` | `app.airhand.android.ui.tv.TvActivity` after launcher redirect | `created → started → resumed → paused → stopped → destroyed` | Compose compatibility diagnostic View, first reported operation `LM/p->f0` | Unverified | Unverified | Package and runtime session verified |
 
 ## Current verified behavior
 
