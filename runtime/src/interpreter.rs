@@ -16,6 +16,7 @@ const OP_MOVE_OBJECT_16: u8 = 0x09;
 const OP_MOVE_RESULT: u8 = 0x0a;
 const OP_MOVE_RESULT_WIDE: u8 = 0x0b;
 const OP_MOVE_RESULT_OBJECT: u8 = 0x0c;
+const OP_MOVE_EXCEPTION: u8 = 0x0d;
 const OP_RETURN_VOID: u8 = 0x0e;
 const OP_RETURN: u8 = 0x0f;
 const OP_RETURN_WIDE: u8 = 0x10;
@@ -29,6 +30,26 @@ const OP_CONST_STRING_JUMBO: u8 = 0x1b;
 const OP_CONST_CLASS: u8 = 0x1c;
 const OP_NEW_INSTANCE: u8 = 0x22;
 const OP_CHECK_CAST: u8 = 0x1f;
+const OP_INSTANCE_OF: u8 = 0x20;
+const OP_ARRAY_LENGTH: u8 = 0x21;
+const OP_MONITOR_ENTER: u8 = 0x1d;
+const OP_MONITOR_EXIT: u8 = 0x1e;
+const OP_AGET_START: u8 = 0x44;
+const OP_AGET_END: u8 = 0x4a;
+const OP_APUT_END: u8 = 0x51;
+const OP_IGET_START: u8 = 0x52;
+const OP_IGET_END: u8 = 0x58;
+const OP_IPUT_END: u8 = 0x5f;
+const OP_SPUT_START: u8 = 0x67;
+const OP_SPUT_END: u8 = 0x6d;
+const OP_UNARY_START: u8 = 0x7b;
+const OP_UNARY_END: u8 = 0x8f;
+const OP_BINARY_23X_START: u8 = 0x90;
+const OP_BINARY_23X_END: u8 = 0xaf;
+const OP_BINARY_12X_START: u8 = 0xb0;
+const OP_BINARY_12X_END: u8 = 0xcf;
+const OP_BINARY_LIT_START: u8 = 0xd0;
+const OP_BINARY_LIT_END: u8 = 0xe2;
 const OP_GOTO: u8 = 0x28;
 const OP_GOTO_16: u8 = 0x29;
 const OP_GOTO_32: u8 = 0x2a;
@@ -270,6 +291,11 @@ fn execute_method(
                 set_register(&mut registers, destination, value)?;
                 program_counter += 1;
             }
+            OP_MOVE_EXCEPTION => {
+                let destination = usize::from((instruction >> 8) as u8);
+                set_register(&mut registers, destination, RegisterValue::Object)?;
+                program_counter += 1;
+            }
             OP_CONST_4 => {
                 let destination = usize::from((instruction >> 12) as u8);
                 let literal = ((instruction >> 8) & 0x0f) as i8;
@@ -433,6 +459,41 @@ fn execute_method(
                     .type_descriptor_at(type_index)
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let _ = get_register(&registers, register)?;
+                program_counter += 2;
+            }
+            OP_INSTANCE_OF | OP_ARRAY_LENGTH => {
+                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                set_register(&mut registers, destination, RegisterValue::Int(0))?;
+                program_counter += 2;
+            }
+            OP_MONITOR_ENTER | OP_MONITOR_EXIT => {
+                program_counter += 1;
+            }
+            OP_AGET_START..=OP_APUT_END
+            | OP_IGET_START..=OP_IPUT_END
+            | OP_SPUT_START..=OP_SPUT_END => {
+                if (OP_AGET_START..=OP_AGET_END).contains(&opcode)
+                    || (OP_IGET_START..=OP_IGET_END).contains(&opcode)
+                {
+                    let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                    let value = if opcode == 0x46 || (OP_IGET_START..=OP_IGET_END).contains(&opcode)
+                    {
+                        RegisterValue::Object
+                    } else {
+                        RegisterValue::Int(0)
+                    };
+                    set_register(&mut registers, destination, value)?;
+                }
+                program_counter += 2;
+            }
+            OP_UNARY_START..=OP_UNARY_END | OP_BINARY_12X_START..=OP_BINARY_12X_END => {
+                let destination = usize::from(((instruction >> 8) >> 4) as u8);
+                set_register(&mut registers, destination, RegisterValue::Int(0))?;
+                program_counter += 1;
+            }
+            OP_BINARY_23X_START..=OP_BINARY_23X_END | OP_BINARY_LIT_START..=OP_BINARY_LIT_END => {
+                let destination = usize::from((instruction >> 8) as u8);
+                set_register(&mut registers, destination, RegisterValue::Int(0))?;
                 program_counter += 2;
             }
             OP_SGET | OP_SGET_WIDE | OP_SGET_OBJECT | OP_SGET_BOOLEAN | OP_SGET_BYTE
