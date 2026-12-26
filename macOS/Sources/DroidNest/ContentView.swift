@@ -108,9 +108,15 @@ struct ContentView: View {
             urls.append(url)
           }
         }
-        model.importPackages(from: .success(urls))
+        model.importPackages(from: .success(urls), launchFirst: true)
       }
       return true
+    }
+    .onChange(of: model.runtimeViews) { _, views in
+      guard let artifactID = model.selectedArtifactID, views[artifactID] != nil else {
+        return
+      }
+      openWindow(value: artifactID)
     }
   }
 }

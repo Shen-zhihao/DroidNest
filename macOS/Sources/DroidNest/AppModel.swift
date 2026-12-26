@@ -52,6 +52,10 @@ final class AppModel: ObservableObject {
   }
 
   func importPackages(from result: Result<[URL], Error>) {
+    importPackages(from: result, launchFirst: false)
+  }
+
+  func importPackages(from result: Result<[URL], Error>, launchFirst: Bool) {
     guard isImporting == false else {
       return
     }
@@ -62,7 +66,7 @@ final class AppModel: ObservableObject {
         notice = "没有选择 APK 文件"
         return
       }
-      startImport(urls)
+      startImport(urls, launchFirst: launchFirst)
     } catch {
       if (error as? CocoaError)?.code == .userCancelled {
         return
@@ -127,9 +131,9 @@ final class AppModel: ObservableObject {
     selectedArtifactID = artifacts.first?.id
     do {
       try artifactStore.save(artifacts)
-      notice = "已移除 (artifact.displayName)"
+      notice = "已移除 \(artifact.displayName)"
     } catch {
-      notice = "已移除 (artifact.displayName)，安装记录暂未保存"
+      notice = "已移除 \(artifact.displayName)，安装记录暂未保存"
     }
   }
 
@@ -139,13 +143,13 @@ final class AppModel: ObservableObject {
     runtimeActivityInfos.removeValue(forKey: artifact.id)
   }
 
-  private func startImport(_ urls: [URL]) {
+  private func startImport(_ urls: [URL], launchFirst: Bool) {
     isImporting = true
     notice = "正在解析 \(urls.count) 个 APK 文件…"
     let importer = self.importer
     Task {
       let outcome = await Task.detached(priority: .userInitiated) {
-        Self.importPackages(urls, using: importer)
+        Self.importPackages(urls, using: importer, launchFirst: launchFirst)
       }.value
       finishImport(outcome)
     }
@@ -157,21 +161,27 @@ final class AppModel: ObservableObject {
     for sourcePath in mergeResult.obsoleteSourcePaths {
       try? FileManager.default.removeItem(atPath: sourcePath)
     }
-    if outcome.artifacts.isEmpty == false {
+    if let importedArtifact = outcome.artifacts.first {
       artifacts = mergeResult.artifacts
-      selectedArtifactID = outcome.artifacts.first?.id
+      selectedArtifactID = artifacts.first {
+        $0.packageInfo.packageName == importedArtifact.packageInfo.packageName
+      }?.id
     }
     do {
       try artifactStore.save(artifacts)
       notice = outcome.notice
     } catch {
-      notice = "(outcome.notice)，安装记录暂未保存"
+      notice = "\(outcome.notice)，安装记录暂未保存"
+    }
+    if outcome.launchFirst, let artifact = selectedArtifact {
+      launch(artifact)
     }
   }
 
   private struct ImportOutcome: Sendable {
     let artifacts: [ApkArtifact]
     let failures: [String]
+    let launchFirst: Bool
 
     var notice: String {
       if failures.isEmpty {
@@ -189,7 +199,8 @@ final class AppModel: ObservableObject {
 
   private nonisolated static func importPackages(
     _ urls: [URL],
-    using importer: ApkImporter
+    using importer: ApkImporter,
+    launchFirst: Bool
   ) -> ImportOutcome {
     var artifacts: [ApkArtifact] = []
     var failures: [String] = []
@@ -200,7 +211,11 @@ final class AppModel: ObservableObject {
         failures.append(error.localizedDescription)
       }
     }
-    return ImportOutcome(artifacts: artifacts, failures: failures)
+    return ImportOutcome(
+      artifacts: artifacts,
+      failures: failures,
+      launchFirst: launchFirst
+    )
   }
 
   private static func defaultImportsDirectory() -> URL {

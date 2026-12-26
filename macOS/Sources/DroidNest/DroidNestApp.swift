@@ -11,7 +11,7 @@ struct DroidNestApp: App {
         .frame(minWidth: 720, minHeight: 460)
         .onAppear {
           appDelegate.configureOpenHandler { urls in
-            model.importPackages(from: .success(urls))
+            model.importPackages(from: .success(urls), launchFirst: true)
           }
         }
     }
