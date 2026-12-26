@@ -1155,6 +1155,12 @@ fn invoke_bridge(
     if opcode == OP_INVOKE_SUPER || opcode == OP_INVOKE_SUPER_RANGE {
         return Ok(None);
     }
+    if class_name == "Ljava/util/Iterator;" && method_name == "hasNext" {
+        return Ok(Some(RegisterValue::Int(0)));
+    }
+    if class_name == "Ljava/util/Iterator;" && method_name == "next" {
+        return Ok(Some(RegisterValue::Object));
+    }
     if class_name.contains("androidx/compose") {
         let text = arguments.first().and_then(|value| match value {
             RegisterValue::String(text) => Some(text.as_str()),
