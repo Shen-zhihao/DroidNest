@@ -201,6 +201,28 @@ public struct RustRuntimeSessionInfo: Codable, Equatable, Sendable {
   }
 }
 
+public struct RuntimeInputEvent: Codable, Equatable, Sendable {
+  public let kind: String
+  public let x: Int?
+  public let y: Int?
+  public let key: String?
+  public let modifiers: [String]
+
+  public init(
+    kind: String,
+    x: Int? = nil,
+    y: Int? = nil,
+    key: String? = nil,
+    modifiers: [String] = []
+  ) {
+    self.kind = kind
+    self.x = x
+    self.y = y
+    self.key = key
+    self.modifiers = modifiers
+  }
+}
+
 @MainActor
 public final class RustRuntimeSession {
   public typealias RuntimeResolver = @Sendable () -> URL?
@@ -332,6 +354,30 @@ public final class RustRuntimeSession {
     clearResources()
   }
 
+  public func sendInput(_ input: RuntimeInputEvent) throws {
+    let requestID = UUID().uuidString
+    let request = RuntimeInputRequest(
+      command: "input",
+      requestId: requestID,
+      input: input
+    )
+    let data = try JSONEncoder().encode(request) + Data("\n".utf8)
+    guard let inputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try inputPipe.fileHandleForWriting.write(contentsOf: data)
+    guard let outputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    let response = try readEvent(from: outputPipe.fileHandleForReading)
+    guard response.event == "ack",
+      response.requestId == requestID,
+      response.ack?.kind == input.kind
+    else {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+  }
+
   deinit {
     if let process, process.isRunning {
       process.terminate()
@@ -398,10 +444,22 @@ public final class RustRuntimeSession {
 
 private struct RuntimeSessionEventEnvelope: Decodable {
   let event: String
+  let requestId: String?
   let data: RuntimeSessionDataEnvelope?
   let activity: RuntimeActivityStateEnvelope?
   let view: RuntimeViewNode?
   let error: RuntimeSessionErrorEnvelope?
+  let ack: RuntimeAckEnvelope?
+}
+
+private struct RuntimeInputRequest: Encodable {
+  let command: String
+  let requestId: String
+  let input: RuntimeInputEvent
+}
+
+private struct RuntimeAckEnvelope: Decodable {
+  let kind: String
 }
 
 private struct RuntimeSessionDataEnvelope: Decodable {

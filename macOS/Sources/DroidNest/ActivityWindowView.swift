@@ -8,7 +8,9 @@ struct ActivityWindowView: View {
   var body: some View {
     Group {
       if let runtimeView = model.runtimeView(for: artifactID) {
-        RuntimeViewRenderer(node: runtimeView)
+        RuntimeViewRenderer(node: runtimeView) { input in
+          model.sendInput(input, to: artifactID)
+        }
       } else {
         ContentUnavailableView(
           "Activity 已停止",
@@ -38,6 +40,7 @@ struct ActivityWindowView: View {
 
 private struct RuntimeViewRenderer: View {
   let node: RuntimeViewNode
+  let onInput: (RuntimeInputEvent) -> Void
 
   var body: some View {
     switch node {
@@ -62,7 +65,9 @@ private struct RuntimeViewRenderer: View {
       }
       .padding(32)
     case .button(let text):
-      Button(text) {}
+      Button(text) {
+        onInput(RuntimeInputEvent(kind: "click"))
+      }
         .buttonStyle(.borderedProminent)
         .padding(12)
     case .image(let systemName):
@@ -72,20 +77,20 @@ private struct RuntimeViewRenderer: View {
     case .column(let children, let spacing, let padding):
       VStack(alignment: .leading, spacing: CGFloat(spacing)) {
         ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-          RuntimeViewRenderer(node: child)
+          RuntimeViewRenderer(node: child, onInput: onInput)
         }
       }
       .padding(CGFloat(padding))
     case .row(let children, let spacing, let padding):
       HStack(spacing: CGFloat(spacing)) {
         ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-          RuntimeViewRenderer(node: child)
+          RuntimeViewRenderer(node: child, onInput: onInput)
         }
       }
       .padding(CGFloat(padding))
     case .scroll(let child, let padding):
       ScrollView {
-        RuntimeViewRenderer(node: child)
+        RuntimeViewRenderer(node: child, onInput: onInput)
           .padding(CGFloat(padding))
       }
     case .spacer(let width, let height):

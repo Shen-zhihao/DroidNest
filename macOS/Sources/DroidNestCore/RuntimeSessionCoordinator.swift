@@ -44,4 +44,11 @@ public final class RuntimeSessionCoordinator {
   public func info(for artifactID: ApkArtifact.ID) -> RustRuntimeSessionInfo? {
     infos[artifactID]
   }
+
+  public func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) throws {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try session.sendInput(input)
+  }
 }

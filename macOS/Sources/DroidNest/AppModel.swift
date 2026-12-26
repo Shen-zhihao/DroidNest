@@ -117,6 +117,14 @@ final class AppModel: ObservableObject {
     runtimeActivityInfos[artifactID]
   }
 
+  func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) {
+    do {
+      try sessionCoordinator.sendInput(input, to: artifactID)
+    } catch {
+      notice = error.localizedDescription
+    }
+  }
+
   func openArtifact(_ artifact: ApkArtifact) {
     selectedArtifactID = artifact.id
     if isRuntimeRunning(for: artifact) == false {
