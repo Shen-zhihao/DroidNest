@@ -119,6 +119,7 @@ impl std::error::Error for InterpreterError {}
 pub struct ActivityExecution {
     pub root_view: BasicView,
     pub executed_instructions: u32,
+    pub next_activity_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,8 @@ enum RegisterValue {
     Int(i32),
     String(String),
     View(BasicView),
+    Class(String),
+    Intent { target_class: Option<String> },
     Object,
 }
 
@@ -141,12 +144,14 @@ pub fn interpret_activity_on_create(
         return Ok(ActivityExecution {
             root_view: BasicView::text(activity_class_name),
             executed_instructions: 0,
+            next_activity_class: None,
         });
     };
     let Some(code) = method.code.as_ref() else {
         return Ok(ActivityExecution {
             root_view: BasicView::text(activity_class_name),
             executed_instructions: 0,
+            next_activity_class: None,
         });
     };
     execute_method(dex, code, activity_class_name)
@@ -164,6 +169,8 @@ fn execute_method(
     }
     let mut pending_result = None;
     let mut root_view = None;
+    let mut call_trace = Vec::new();
+    let mut next_activity_class = None;
     let mut program_counter = 0usize;
     let mut executed_instructions = 0u32;
 
@@ -210,16 +217,10 @@ fn execute_method(
             }
             OP_RETURN_VOID => {
                 return Ok(ActivityExecution {
-                    root_view: root_view.unwrap_or_else(|| {
-                        BasicView::diagnostic(
-                            "Activity 已启动",
-                            format!(
-                                "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
-                                activity_class_name
-                            ),
-                        )
-                    }),
+                    root_view: root_view
+                        .unwrap_or_else(|| diagnostic_view(activity_class_name, &call_trace)),
                     executed_instructions,
+                    next_activity_class,
                 });
             }
             OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
@@ -331,10 +332,15 @@ fn execute_method(
                         .get(program_counter + 1)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                let _ = dex
+                let type_descriptor = dex
                     .type_descriptor_at(type_index)
-                    .ok_or(InterpreterError::InvalidConstant)?;
-                set_register(&mut registers, destination, RegisterValue::Object)?;
+                    .ok_or(InterpreterError::InvalidConstant)?
+                    .to_string();
+                set_register(
+                    &mut registers,
+                    destination,
+                    RegisterValue::Class(type_descriptor),
+                )?;
                 program_counter += 2;
             }
             OP_NEW_INSTANCE => {
@@ -348,7 +354,9 @@ fn execute_method(
                 let type_descriptor = dex
                     .type_descriptor_at(type_index)
                     .ok_or(InterpreterError::InvalidConstant)?;
-                let value = if type_descriptor.ends_with("ComposeView;") {
+                let value = if type_descriptor == "Landroid/content/Intent;" {
+                    RegisterValue::Intent { target_class: None }
+                } else if type_descriptor.ends_with("ComposeView;") {
                     RegisterValue::View(BasicView::diagnostic(
                         "Compose Activity",
                         "已创建 ComposeView，Compose Runtime 桥接仍在开发中。",
@@ -458,16 +466,10 @@ fn execute_method(
             }
             OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
                 return Ok(ActivityExecution {
-                    root_view: root_view.unwrap_or_else(|| {
-                        BasicView::diagnostic(
-                            "Activity 已启动",
-                            format!(
-                                "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
-                                activity_class_name
-                            ),
-                        )
-                    }),
+                    root_view: root_view
+                        .unwrap_or_else(|| diagnostic_view(activity_class_name, &call_trace)),
                     executed_instructions,
+                    next_activity_class,
                 });
             }
             OP_INVOKE_DIRECT
@@ -494,6 +496,10 @@ fn execute_method(
                 let method_reference = dex
                     .method_reference(method_index)
                     .ok_or(InterpreterError::InvalidMethodReference)?;
+                call_trace.push(format!(
+                    "{}->{}",
+                    method_reference.declaring_class, method_reference.name
+                ));
                 let arguments = argument_registers
                     .iter()
                     .map(|register| get_register(&registers, usize::from(*register)))
@@ -503,9 +509,12 @@ fn execute_method(
                     method_reference.declaring_class.as_str(),
                     method_reference.name.as_str(),
                     arguments,
-                    &argument_registers,
-                    &mut registers,
-                    &mut root_view,
+                    BridgeContext {
+                        argument_registers: &argument_registers,
+                        registers: &mut registers,
+                        root_view: &mut root_view,
+                        next_activity_class: &mut next_activity_class,
+                    },
                 )?;
                 program_counter += 3;
             }
@@ -518,6 +527,23 @@ fn execute_method(
         }
     }
     Err(InterpreterError::InvalidInstruction)
+}
+
+fn diagnostic_view(activity_class_name: &str, call_trace: &[String]) -> BasicView {
+    let detail = if call_trace.is_empty() {
+        format!(
+            "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
+            activity_class_name
+        )
+    } else {
+        let start = call_trace.len().saturating_sub(4);
+        format!(
+            "{} 尚未接入当前支持的 Android View 桥接。最近调用 {}。",
+            activity_class_name,
+            call_trace[start..].join("、")
+        )
+    };
+    BasicView::diagnostic("Activity 已启动", detail)
 }
 
 fn decode_invoke(
@@ -579,15 +605,26 @@ fn decode_invoke_range(
     Ok((method_index, registers))
 }
 
+struct BridgeContext<'a> {
+    argument_registers: &'a [u16],
+    registers: &'a mut [RegisterValue],
+    root_view: &'a mut Option<BasicView>,
+    next_activity_class: &'a mut Option<String>,
+}
+
 fn invoke_bridge(
     opcode: u8,
     class_name: &str,
     method_name: &str,
     arguments: Vec<RegisterValue>,
-    argument_registers: &[u16],
-    registers: &mut [RegisterValue],
-    root_view: &mut Option<BasicView>,
+    bridge: BridgeContext<'_>,
 ) -> Result<Option<RegisterValue>, InterpreterError> {
+    let BridgeContext {
+        argument_registers,
+        registers,
+        root_view,
+        next_activity_class,
+    } = bridge;
     if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
         && class_name == VIEW_FACTORY_CLASS
         && method_name == "text"
@@ -631,8 +668,39 @@ fn invoke_bridge(
             _ => {}
         }
     }
+    if (opcode == OP_INVOKE_DIRECT || opcode == OP_INVOKE_DIRECT_RANGE)
+        && class_name == "Landroid/content/Intent;"
+        && method_name == "<init>"
+    {
+        if arguments.is_empty() {
+            return Ok(None);
+        }
+        let Some(receiver_register) = argument_registers.first() else {
+            return Err(InterpreterError::InvalidViewArgument);
+        };
+        let target_class = arguments.iter().find_map(|argument| match argument {
+            RegisterValue::Class(descriptor) => descriptor_to_class_name(descriptor),
+            _ => None,
+        });
+        set_register(
+            registers,
+            usize::from(*receiver_register),
+            RegisterValue::Intent { target_class },
+        )?;
+        return Ok(None);
+    }
     if opcode == OP_INVOKE_VIRTUAL || opcode == OP_INVOKE_VIRTUAL_RANGE {
         match method_name {
+            "startActivity" => {
+                if let Some(RegisterValue::Intent {
+                    target_class: Some(target_class),
+                }) = arguments.get(1)
+                {
+                    *next_activity_class = Some(target_class.clone());
+                }
+                return Ok(None);
+            }
+            "finish" => return Ok(None),
             "setContentView" => {
                 let Some(RegisterValue::View(view)) = arguments.get(1) else {
                     return Err(InterpreterError::InvalidViewArgument);
@@ -773,6 +841,13 @@ fn invoke_bridge(
         method_name: method_name.to_string(),
         opcode,
     })
+}
+
+fn descriptor_to_class_name(descriptor: &str) -> Option<String> {
+    descriptor
+        .strip_prefix('L')
+        .and_then(|value| value.strip_suffix(';'))
+        .map(|value| value.replace('/', "."))
 }
 
 fn get_register(

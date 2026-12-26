@@ -145,6 +145,10 @@ impl ActivityLifecycle {
         &self.class_name
     }
 
+    pub fn set_class_name(&mut self, class_name: impl Into<String>) {
+        self.class_name = class_name.into();
+    }
+
     pub fn state(&self) -> ActivityState {
         self.state
     }

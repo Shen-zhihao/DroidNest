@@ -124,8 +124,9 @@ fn run_session(path: PathBuf) -> ExitCode {
                     return print_session_event(RuntimeSessionEvent::stopped(), 0);
                 }
                 Ok(command) if command.command == "start_activity" => {
-                    let execution =
-                        match interpret_activity_on_create(&activity_dex, &activity_class_name) {
+                    let mut active_activity_class = activity_class_name.clone();
+                    let mut execution =
+                        match interpret_activity_on_create(&activity_dex, &active_activity_class) {
                             Ok(execution) => execution,
                             Err(error) => {
                                 if print_session_event(
@@ -138,8 +139,40 @@ fn run_session(path: PathBuf) -> ExitCode {
                                 continue;
                             }
                         };
+                    let mut redirect_failed = false;
+                    for _ in 0..4 {
+                        let Some(next_activity_class) = execution.next_activity_class.clone()
+                        else {
+                            break;
+                        };
+                        if next_activity_class == active_activity_class {
+                            break;
+                        }
+                        active_activity_class = next_activity_class;
+                        execution = match interpret_activity_on_create(
+                            &activity_dex,
+                            &active_activity_class,
+                        ) {
+                            Ok(execution) => execution,
+                            Err(error) => {
+                                if print_session_event(
+                                    RuntimeSessionEvent::failure(error.code(), error.to_string()),
+                                    0,
+                                ) != ExitCode::SUCCESS
+                                {
+                                    return ExitCode::from(2);
+                                }
+                                redirect_failed = true;
+                                break;
+                            }
+                        };
+                    }
+                    if redirect_failed {
+                        continue;
+                    }
                     match lifecycle.start() {
                         Ok(states) => {
+                            lifecycle.set_class_name(active_activity_class);
                             if !emit_activity_states_with_states(&lifecycle, &states[..1])
                                 || print_session_event(
                                     RuntimeSessionEvent::view(execution.root_view),

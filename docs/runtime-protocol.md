@@ -53,7 +53,7 @@ Failure (exit code `1` for inspection errors, `2` for invalid arguments):
 droidnest-runtime session <apk-path>
 ```
 
-The session command inspects the APK, reads the first `classes.dex`, resolves the MAIN/LAUNCHER Activity class, emits one `ready` event, and keeps the runtime process alive until it receives a JSON line on stdin. The host then sends `start_activity`. The runtime interprets the supported `onCreate` instruction subset, emits the Activity state `created`, emits one `view` event, and then emits `started` and `resumed`.
+The session command inspects the APK, reads the first `classes.dex`, resolves the MAIN/LAUNCHER Activity class, emits one `ready` event, and keeps the runtime process alive until it receives a JSON line on stdin. The host then sends `start_activity`. The runtime follows a bounded chain of `Intent` and `startActivity` redirects, interprets the supported `onCreate` instruction subset, emits the Activity state `created`, emits one `view` event, and then emits `started` and `resumed`.
 
 Ready event:
 
