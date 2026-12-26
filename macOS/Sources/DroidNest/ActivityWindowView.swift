@@ -1,3 +1,4 @@
+import AppKit
 import DroidNestCore
 import SwiftUI
 
@@ -21,6 +22,11 @@ struct ActivityWindowView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(nsColor: .windowBackgroundColor))
+    .background {
+      KeyboardEventCapture { input in
+        model.sendInput(input, to: artifactID)
+      }
+    }
     .toolbar {
       ToolbarItem(placement: .principal) {
         if let activity = model.runtimeActivityInfo(for: artifactID) {
@@ -35,6 +41,134 @@ struct ActivityWindowView: View {
         }
       }
     }
+  }
+}
+
+private struct KeyboardEventCapture: NSViewRepresentable {
+  let onInput: (RuntimeInputEvent) -> Void
+
+  func makeNSView(context: Context) -> KeyboardCaptureNSView {
+    KeyboardCaptureNSView(onInput: onInput)
+  }
+
+  func updateNSView(_ nsView: KeyboardCaptureNSView, context: Context) {
+    nsView.onInput = onInput
+    nsView.requestFocus()
+  }
+}
+
+private final class KeyboardCaptureNSView: NSView {
+  var onInput: (RuntimeInputEvent) -> Void
+
+  init(onInput: @escaping (RuntimeInputEvent) -> Void) {
+    self.onInput = onInput
+    super.init(frame: .zero)
+  }
+
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var acceptsFirstResponder: Bool {
+    true
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    requestFocus()
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    true
+  }
+
+  override func keyDown(with event: NSEvent) {
+    sendKeyEvent(event, kind: "keyDown")
+  }
+
+  override func keyUp(with event: NSEvent) {
+    sendKeyEvent(event, kind: "keyUp")
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    guard event.modifierFlags.contains(.command) else {
+      return super.performKeyEquivalent(with: event)
+    }
+    sendKeyEvent(event, kind: "keyDown")
+    return true
+  }
+
+  func requestFocus() {
+    guard let window else {
+      return
+    }
+    DispatchQueue.main.async { [weak self, weak window] in
+      guard let self, let window, window.firstResponder !== self else {
+        return
+      }
+      window.makeFirstResponder(self)
+    }
+  }
+
+  private func sendKeyEvent(_ event: NSEvent, kind: String) {
+    onInput(
+      RuntimeInputEvent(
+        kind: kind,
+        key: Self.keyName(for: event),
+        modifiers: Self.modifierNames(for: event.modifierFlags)
+      )
+    )
+  }
+
+  private static func keyName(for event: NSEvent) -> String? {
+    if let characters = event.charactersIgnoringModifiers, characters.isEmpty == false {
+      return characters
+    }
+    switch event.keyCode {
+    case 36:
+      return "enter"
+    case 48:
+      return "tab"
+    case 49:
+      return "space"
+    case 51:
+      return "backspace"
+    case 53:
+      return "escape"
+    case 123:
+      return "left"
+    case 124:
+      return "right"
+    case 125:
+      return "down"
+    case 126:
+      return "up"
+    default:
+      return nil
+    }
+  }
+
+  private static func modifierNames(for flags: NSEvent.ModifierFlags) -> [String] {
+    var modifiers: [String] = []
+    if flags.contains(.shift) {
+      modifiers.append("shift")
+    }
+    if flags.contains(.control) {
+      modifiers.append("control")
+    }
+    if flags.contains(.option) {
+      modifiers.append("option")
+    }
+    if flags.contains(.command) {
+      modifiers.append("command")
+    }
+    if flags.contains(.capsLock) {
+      modifiers.append("capsLock")
+    }
+    if flags.contains(.function) {
+      modifiers.append("function")
+    }
+    return modifiers
   }
 }
 

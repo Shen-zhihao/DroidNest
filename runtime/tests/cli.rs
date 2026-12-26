@@ -265,6 +265,20 @@ fn session_performs_ready_handshake_and_stops_on_command() {
     assert_eq!(ack["ack"]["kind"], "pointerDown");
 
     stdin
+        .write_all(
+            br#"{"command":"input","requestId":"key-1","input":{"kind":"keyDown","x":null,"y":null,"key":"a","modifiers":["command"]}}
+"#,
+        )
+        .expect("write key input command");
+    stdin.flush().expect("flush key input command");
+    line.clear();
+    reader.read_line(&mut line).expect("read key input ack");
+    let key_ack: Value = serde_json::from_str(line.trim()).expect("parse key input ack");
+    assert_eq!(key_ack["event"], "ack");
+    assert_eq!(key_ack["requestId"], "key-1");
+    assert_eq!(key_ack["ack"]["kind"], "keyDown");
+
+    stdin
         .write_all(b"{\"command\":\"start_activity\"}\n")
         .expect("write start command");
     stdin.flush().expect("flush start command");

@@ -102,6 +102,47 @@ Input commands carry a request ID and are acknowledged by the same session.
 {"event":"ack","requestId":"input-1","ack":{"kind":"pointerDown"}}
 ```
 
+Keyboard events use the same input command and are scoped to the session that
+received the request. `key` contains the printable key or the platform key
+name supplied by the host. `modifiers` contains zero or more of `shift`,
+`control`, `option`, `command`, `capsLock`, and `function`.
+
+```json
+{"command":"input","requestId":"key-1","input":{"kind":"keyDown","x":null,"y":null,"key":"a","modifiers":["command"]}}
+```
+
+```json
+{"event":"ack","requestId":"key-1","ack":{"kind":"keyDown"}}
+```
+
+The host emits a matching `keyUp` event when the native key-up event arrives.
+The runtime acknowledges both events without forwarding them to another
+session.
+
+Clipboard commands keep their state inside one runtime session. A new session
+starts with an empty clipboard, and stopping the session discards its value.
+
+```json
+{"command":"clipboard","requestId":"clipboard-write-1","clipboard":{"operation":"write","text":"hello"}}
+```
+
+```json
+{"event":"clipboard","requestId":"clipboard-write-1","clipboard":{"operation":"write","text":"hello"}}
+```
+
+```json
+{"command":"clipboard","requestId":"clipboard-read-1","clipboard":{"operation":"read","text":null}}
+```
+
+```json
+{"event":"clipboard","requestId":"clipboard-read-1","clipboard":{"operation":"read","text":"hello"}}
+```
+
+Clipboard `write` requires a string `text`. `read` ignores the request text.
+Invalid clipboard payloads return `invalid_clipboard_request`, and an
+operation other than `read` or `write` returns
+`invalid_clipboard_operation`.
+
 Stopped event:
 
 ```json
