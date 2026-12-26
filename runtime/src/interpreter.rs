@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::compose::ComposeBridge;
 use crate::dex::{DexCode, DexFile};
 use crate::layout::inflate_layout;
 use crate::resources::RuntimeResources;
@@ -386,10 +387,7 @@ fn execute_method(
                 let value = if type_descriptor == "Landroid/content/Intent;" {
                     RegisterValue::Intent { target_class: None }
                 } else if type_descriptor.ends_with("ComposeView;") {
-                    RegisterValue::View(BasicView::diagnostic(
-                        "Compose Activity",
-                        "已创建 ComposeView，Compose Runtime 桥接仍在开发中。",
-                    ))
+                    RegisterValue::View(ComposeBridge::diagnostic())
                 } else if type_descriptor.contains("LinearLayout")
                     || type_descriptor.contains("FrameLayout")
                 {
@@ -872,10 +870,7 @@ fn invoke_bridge(
         return Ok(None);
     }
     if class_name.contains("androidx/compose") || method_name == "setContent" {
-        *root_view = Some(BasicView::diagnostic(
-            "Compose Activity",
-            "检测到 Jetpack Compose UI。Compose Runtime 和布局树桥接仍在开发中。",
-        ));
+        *root_view = Some(ComposeBridge::diagnostic());
         return Ok(Some(RegisterValue::Object));
     }
     if call_depth < 8

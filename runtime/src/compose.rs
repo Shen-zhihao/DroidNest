@@ -1,0 +1,92 @@
+use crate::view::BasicView;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComposeLayout {
+    Column,
+    Row,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeBridge;
+
+impl Default for ComposeBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ComposeBridge {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn begin_content(&self) -> ComposeNodeBuilder {
+        ComposeNodeBuilder::column()
+    }
+
+    pub fn diagnostic() -> BasicView {
+        let mut builder = Self::new().begin_content();
+        builder.text("Compose Activity");
+        builder.text("Compose Runtime 桥接已启动");
+        builder.button("等待 Compose 布局桥接");
+        builder.finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeNodeBuilder {
+    layout: ComposeLayout,
+    children: Vec<BasicView>,
+    spacing: u32,
+    padding: u32,
+}
+
+impl ComposeNodeBuilder {
+    pub fn column() -> Self {
+        Self {
+            layout: ComposeLayout::Column,
+            children: Vec::new(),
+            spacing: 12,
+            padding: 20,
+        }
+    }
+
+    pub fn row() -> Self {
+        Self {
+            layout: ComposeLayout::Row,
+            children: Vec::new(),
+            spacing: 12,
+            padding: 20,
+        }
+    }
+
+    pub fn text(&mut self, value: impl Into<String>) -> &mut Self {
+        self.children.push(BasicView::text(value));
+        self
+    }
+
+    pub fn button(&mut self, value: impl Into<String>) -> &mut Self {
+        self.children.push(BasicView::Button { text: value.into() });
+        self
+    }
+
+    pub fn spacer(&mut self, width: u32, height: u32) -> &mut Self {
+        self.children.push(BasicView::Spacer { width, height });
+        self
+    }
+
+    pub fn finish(self) -> BasicView {
+        match self.layout {
+            ComposeLayout::Column => BasicView::Column {
+                children: self.children,
+                spacing: self.spacing,
+                padding: self.padding,
+            },
+            ComposeLayout::Row => BasicView::Row {
+                children: self.children,
+                spacing: self.spacing,
+                padding: self.padding,
+            },
+        }
+    }
+}

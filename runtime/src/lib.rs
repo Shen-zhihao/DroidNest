@@ -6,6 +6,7 @@
 mod activity;
 mod apk;
 mod axml;
+mod compose;
 mod dex;
 mod interpreter;
 mod layout;
@@ -22,6 +23,7 @@ pub use activity::{
     load_apk_activity,
 };
 pub use apk::{InspectionError, inspect_apk};
+pub use compose::{ComposeBridge, ComposeNodeBuilder};
 pub use dex::{DexClass, DexCode, DexError, DexFile, DexMethod, DexMethodReference};
 pub use interpreter::{
     ActivityExecution, InterpreterError, interpret_activity_on_create,
