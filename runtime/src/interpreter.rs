@@ -52,6 +52,7 @@ const OP_INVOKE_STATIC_RANGE: u8 = 0x77;
 const OP_INVOKE_INTERFACE_RANGE: u8 = 0x78;
 
 const VIEW_FACTORY_CLASS: &str = "Lcom/droidnest/runtime/ViewFactory;";
+const MAX_EXECUTION_INSTRUCTIONS: u32 = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterpreterError {
@@ -59,6 +60,7 @@ pub enum InterpreterError {
     InvalidInstruction,
     InvalidConstant,
     InvalidMethodReference,
+    ExecutionLimit,
     UnsupportedOpcode {
         opcode: u8,
         program_counter: usize,
@@ -79,6 +81,7 @@ impl InterpreterError {
             Self::InvalidInstruction => "invalid_instruction",
             Self::InvalidConstant => "invalid_constant",
             Self::InvalidMethodReference => "invalid_method_reference",
+            Self::ExecutionLimit => "execution_limit",
             Self::UnsupportedOpcode { .. } => "unsupported_opcode",
             Self::UnsupportedMethod { .. } => "unsupported_method",
             Self::InvalidViewArgument => "invalid_view_argument",
@@ -96,6 +99,9 @@ impl fmt::Display for InterpreterError {
             Self::InvalidInstruction => write!(formatter, "DEX instruction is truncated"),
             Self::InvalidConstant => write!(formatter, "DEX constant is invalid"),
             Self::InvalidMethodReference => write!(formatter, "DEX method reference is invalid"),
+            Self::ExecutionLimit => {
+                write!(formatter, "DEX execution exceeded the instruction limit")
+            }
             Self::UnsupportedOpcode {
                 opcode,
                 program_counter,
@@ -208,6 +214,9 @@ fn execute_method(
         let instruction = code.instructions[program_counter];
         let opcode = (instruction & 0xff) as u8;
         executed_instructions = executed_instructions.saturating_add(1);
+        if executed_instructions > MAX_EXECUTION_INSTRUCTIONS {
+            return Err(InterpreterError::ExecutionLimit);
+        }
         match opcode {
             OP_NOP => {
                 program_counter += 1;
@@ -535,6 +544,7 @@ fn execute_method(
                     opcode,
                     method_reference.declaring_class.as_str(),
                     method_reference.name.as_str(),
+                    method_reference.return_type.as_str(),
                     arguments,
                     BridgeContext {
                         dex,
@@ -651,6 +661,7 @@ fn invoke_bridge(
     opcode: u8,
     class_name: &str,
     method_name: &str,
+    return_type: &str,
     arguments: Vec<RegisterValue>,
     bridge: BridgeContext<'_>,
 ) -> Result<Option<RegisterValue>, InterpreterError> {
@@ -912,7 +923,13 @@ fn invoke_bridge(
             | OP_INVOKE_STATIC_RANGE
             | OP_INVOKE_INTERFACE_RANGE
     ) {
-        return Ok(Some(RegisterValue::Object));
+        return Ok(match return_type {
+            "V" => None,
+            return_type if return_type.starts_with('L') || return_type.starts_with('[') => {
+                Some(RegisterValue::Object)
+            }
+            _ => Some(RegisterValue::Int(0)),
+        });
     }
     Err(InterpreterError::UnsupportedMethod {
         class_name: class_name.to_string(),

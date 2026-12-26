@@ -11,6 +11,11 @@ fn reads_classes_methods_and_code_items_from_minimal_dex() {
 
     assert_eq!(file.version, "035");
     assert_eq!(file.method_count, 2);
+    let method_reference = file
+        .method_reference(0)
+        .expect("find constructor reference");
+    assert_eq!(method_reference.return_type, "V");
+    assert_eq!(method_reference.parameter_count, 0);
     let class = file
         .find_class("Lcom/example/MainActivity;")
         .expect("find activity class");

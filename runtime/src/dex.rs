@@ -116,12 +116,11 @@ impl DexFile {
 
         let strings = read_strings(data, string_id_range, data)?;
         let type_descriptors = read_type_descriptors(data, type_id_range, &strings)?;
-        let proto_count = proto_id_range.len() / 12;
-        validate_proto_ids(data, &proto_id_range, &strings, &type_descriptors)?;
+        let proto_ids = read_proto_ids(data, &proto_id_range, &strings, &type_descriptors)?;
         let method_ids = read_method_ids(
             data,
             method_id_range,
-            proto_count,
+            proto_ids.len(),
             &strings,
             &type_descriptors,
         )?;
@@ -137,6 +136,17 @@ impl DexFile {
                         .get(usize_from_u32(method.name_idx)?)
                         .cloned()
                         .ok_or_else(|| DexError::InvalidIndex("method name".to_string()))?,
+                    return_type: proto_ids
+                        .get(usize::from(method.proto_idx))
+                        .and_then(|proto| {
+                            type_descriptors.get(usize_from_u32(proto.return_type_idx).ok()?)
+                        })
+                        .cloned()
+                        .ok_or_else(|| DexError::InvalidIndex("method return type".to_string()))?,
+                    parameter_count: proto_ids
+                        .get(usize::from(method.proto_idx))
+                        .map(|proto| proto.parameter_count)
+                        .ok_or_else(|| DexError::InvalidIndex("method prototype".to_string()))?,
                 })
             })
             .collect::<Result<Vec<_>, DexError>>()?;
@@ -186,6 +196,8 @@ impl DexFile {
 pub struct DexMethodReference {
     pub declaring_class: String,
     pub name: String,
+    pub return_type: String,
+    pub parameter_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,7 +234,14 @@ pub struct DexCode {
 #[derive(Debug, Clone, Copy)]
 struct MethodId {
     class_idx: u16,
+    proto_idx: u16,
     name_idx: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProtoId {
+    return_type_idx: u32,
+    parameter_count: u32,
 }
 
 fn validate_magic(data: &[u8]) -> Result<(), DexError> {
@@ -270,12 +289,13 @@ fn read_type_descriptors(
     Ok(descriptors)
 }
 
-fn validate_proto_ids(
+fn read_proto_ids(
     data: &[u8],
     range: &std::ops::Range<usize>,
     strings: &[String],
     type_descriptors: &[String],
-) -> Result<(), DexError> {
+) -> Result<Vec<ProtoId>, DexError> {
+    let mut prototypes = Vec::new();
     for offset in (range.start..range.end).step_by(12) {
         let shorty_index = u32_at(data, offset)?;
         let return_type_index = u32_at(data, offset + 4)?;
@@ -285,11 +305,28 @@ fn validate_proto_ids(
             return Err(DexError::InvalidIndex("prototype".to_string()));
         }
         let parameters_off = u32_at(data, offset + 8)?;
-        if parameters_off != 0 {
-            checked_range(data, parameters_off, 4, 1, "prototype parameters")?;
-        }
+        let parameter_count = if parameters_off == 0 {
+            0
+        } else {
+            let parameter_count = u32_at(data, usize_from_u32(parameters_off)?)?;
+            let parameters_range = checked_range(
+                data,
+                parameters_off
+                    .checked_add(4)
+                    .ok_or(DexError::InvalidIndex("prototype parameters".to_string()))?,
+                parameter_count,
+                4,
+                "prototype parameters",
+            )?;
+            let _ = parameters_range;
+            parameter_count
+        };
+        prototypes.push(ProtoId {
+            return_type_idx: return_type_index,
+            parameter_count,
+        });
     }
-    Ok(())
+    Ok(prototypes)
 }
 
 fn read_method_ids(
@@ -314,6 +351,7 @@ fn read_method_ids(
         }
         methods.push(MethodId {
             class_idx,
+            proto_idx,
             name_idx,
         });
     }
