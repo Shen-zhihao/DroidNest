@@ -209,6 +209,7 @@ public final class RustRuntimeSession {
   private var process: Process?
   private var inputPipe: Pipe?
   private var outputPipe: Pipe?
+  private var outputBuffer = Data()
 
   public private(set) var activityState: RuntimeActivityState?
   public private(set) var activityView: RuntimeViewNode?
@@ -338,23 +339,28 @@ public final class RustRuntimeSession {
   }
 
   private func readEvent(from handle: FileHandle) throws -> RuntimeSessionEventEnvelope {
-    var response = Data()
-    while response.count <= 1_048_576 {
-      guard let chunk = try handle.read(upToCount: 1), chunk.isEmpty == false else {
+    while true {
+      if let newlineIndex = outputBuffer.firstIndex(of: 0x0A) {
+        let response = outputBuffer.prefix(upTo: newlineIndex)
+        outputBuffer.removeSubrange(...newlineIndex)
+        guard response.isEmpty == false else {
+          continue
+        }
+        do {
+          return try JSONDecoder().decode(RuntimeSessionEventEnvelope.self, from: response)
+        } catch {
+          throw RustRuntimeSessionError.invalidResponse
+        }
+      }
+
+      let chunk = handle.availableData
+      guard chunk.isEmpty == false else {
         throw RustRuntimeSessionError.runtimeFailed
       }
-      if chunk.first == 0x0A {
-        break
+      outputBuffer.append(chunk)
+      if outputBuffer.count > 1_048_576 {
+        throw RustRuntimeSessionError.invalidResponse
       }
-      response.append(chunk)
-    }
-    guard response.isEmpty == false, response.count <= 1_048_576 else {
-      throw RustRuntimeSessionError.invalidResponse
-    }
-    do {
-      return try JSONDecoder().decode(RuntimeSessionEventEnvelope.self, from: response)
-    } catch {
-      throw RustRuntimeSessionError.invalidResponse
     }
   }
 
@@ -383,6 +389,7 @@ public final class RustRuntimeSession {
     activityView = nil
     try? inputPipe?.fileHandleForWriting.close()
     try? outputPipe?.fileHandleForReading.close()
+    outputBuffer.removeAll(keepingCapacity: true)
     inputPipe = nil
     outputPipe = nil
     process = nil
