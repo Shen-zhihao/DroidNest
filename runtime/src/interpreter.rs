@@ -863,10 +863,15 @@ fn invoke_bridge(
             "finish" => return Ok(None),
             "setContentView" => match arguments.get(1) {
                 Some(RegisterValue::View(view)) => {
-                    *root_view = Some(view.clone());
+                    if !root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
+                        *root_view = Some(view.clone());
+                    }
                     return Ok(None);
                 }
                 Some(RegisterValue::Int(layout_id)) => {
+                    if root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
+                        return Ok(None);
+                    }
                     let Some(resources) = resources else {
                         return Err(InterpreterError::InvalidViewArgument);
                     };
@@ -1026,7 +1031,9 @@ fn invoke_bridge(
                     call_trace,
                 ) {
                     Ok(execution) => {
-                        if root_view.is_none() || !execution.root_view.is_diagnostic() {
+                        if execution.root_view.is_diagnostic()
+                            || !root_view.as_ref().is_some_and(BasicView::is_diagnostic)
+                        {
                             *root_view = Some(execution.root_view);
                         }
                         return Ok(None);
@@ -1083,7 +1090,11 @@ fn invoke_bridge(
                 return Ok(Some(RegisterValue::Object));
             }
         };
-        *root_view = Some(nested.root_view);
+        if nested.root_view.is_diagnostic()
+            || !root_view.as_ref().is_some_and(BasicView::is_diagnostic)
+        {
+            *root_view = Some(nested.root_view);
+        }
         if nested.next_activity_class.is_some() {
             *next_activity_class = nested.next_activity_class;
         }
