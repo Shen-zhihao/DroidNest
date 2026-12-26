@@ -19,6 +19,7 @@ pub struct LayoutParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BasicView {
+    Empty,
     Text {
         text: String,
     },
@@ -65,6 +66,10 @@ pub enum BasicView {
 impl BasicView {
     pub fn is_diagnostic(&self) -> bool {
         matches!(self, Self::Diagnostic { .. })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
     }
 
     pub fn text(value: impl Into<String>) -> Self {

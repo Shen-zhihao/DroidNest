@@ -251,6 +251,7 @@ pub fn interpret_activity_on_create_with_resources(
         resources,
         &mut call_trace,
         false,
+        true,
     )
 }
 
@@ -264,6 +265,7 @@ fn execute_method(
     resources: Option<&RuntimeResources>,
     call_trace: &mut Vec<String>,
     compose_content_active: bool,
+    root_candidate: bool,
 ) -> Result<ActivityExecution, InterpreterError> {
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
     let parameter_start = usize::from(code.registers_size.saturating_sub(code.ins_size));
@@ -336,8 +338,13 @@ fn execute_method(
             }
             OP_RETURN_VOID => {
                 return Ok(ActivityExecution {
-                    root_view: root_view
-                        .unwrap_or_else(|| diagnostic_view(activity_class_name, call_trace)),
+                    root_view: root_view.unwrap_or_else(|| {
+                        if root_candidate {
+                            diagnostic_view(activity_class_name, call_trace)
+                        } else {
+                            BasicView::Empty
+                        }
+                    }),
                     executed_instructions,
                     next_activity_class,
                 });
@@ -713,8 +720,13 @@ fn execute_method(
             }
             OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
                 return Ok(ActivityExecution {
-                    root_view: root_view
-                        .unwrap_or_else(|| diagnostic_view(activity_class_name, call_trace)),
+                    root_view: root_view.unwrap_or_else(|| {
+                        if root_candidate {
+                            diagnostic_view(activity_class_name, call_trace)
+                        } else {
+                            BasicView::Empty
+                        }
+                    }),
                     executed_instructions,
                     next_activity_class,
                 });
@@ -1221,10 +1233,12 @@ fn invoke_bridge(
                     resources,
                     call_trace,
                     true,
+                    true,
                 ) {
                     Ok(execution) => {
-                        if execution.root_view.is_diagnostic()
-                            || !root_view.as_ref().is_some_and(BasicView::is_diagnostic)
+                        if !execution.root_view.is_empty()
+                            && (execution.root_view.is_diagnostic()
+                                || !root_view.as_ref().is_some_and(BasicView::is_diagnostic))
                         {
                             *root_view = Some(execution.root_view);
                         }
@@ -1292,6 +1306,7 @@ fn invoke_bridge(
             resources,
             call_trace,
             compose_content_active,
+            false,
         ) {
             Ok(nested) => nested,
             Err(error) => {
@@ -1304,8 +1319,9 @@ fn invoke_bridge(
                 return Ok(Some(RegisterValue::Object));
             }
         };
-        if nested.root_view.is_diagnostic()
-            || !root_view.as_ref().is_some_and(BasicView::is_diagnostic)
+        if !nested.root_view.is_empty()
+            && (nested.root_view.is_diagnostic()
+                || !root_view.as_ref().is_some_and(BasicView::is_diagnostic))
         {
             *root_view = Some(nested.root_view);
         }

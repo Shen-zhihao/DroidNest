@@ -189,6 +189,8 @@ private struct RuntimeViewRenderer: View {
 
   var body: some View {
     switch node {
+    case .empty:
+      EmptyView()
     case .text(let text):
       Text(text)
         .font(.title2)

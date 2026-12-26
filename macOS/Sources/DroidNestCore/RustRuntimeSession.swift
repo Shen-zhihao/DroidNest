@@ -127,6 +127,7 @@ public enum RuntimeLayoutDimension: Codable, Equatable, Sendable {
 }
 
 public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
+  case empty
   case text(String)
   case diagnostic(title: String, detail: String, firstUnsupportedOperation: String?)
   case button(String)
@@ -167,6 +168,8 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     switch try container.decode(String.self, forKey: .type) {
+    case "empty":
+      self = .empty
     case "text":
       self = .text(try container.decode(String.self, forKey: .text))
     case "diagnostic":
@@ -224,6 +227,8 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     switch self {
+    case .empty:
+      try container.encode("empty", forKey: .type)
     case .text(let text):
       try container.encode("text", forKey: .type)
       try container.encode(text, forKey: .text)
