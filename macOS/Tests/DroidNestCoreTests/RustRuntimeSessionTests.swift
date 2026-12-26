@@ -68,4 +68,54 @@ struct RustRuntimeSessionTests {
     }
     #expect(session.isRunning == false)
   }
+
+  @Test
+  func readsAndWritesClipboardThroughTheRuntimeSession() throws {
+    let directory = try TemporaryDirectory()
+    let apkURL = directory.url.appendingPathComponent("clipboard.apk")
+    let runtimeURL = try directory.writeExecutable(
+      "droidnest-runtime",
+      script: """
+        #!/bin/sh
+        printf '%s\\n' '{"event":"ready","data":{"package":{"packageName":"com.example.clipboard","versionCode":1,"versionName":"1","abis":[],"permissions":[]},"activity":{"className":"com.example.MainActivity","dexVersion":"035","declaredMethodCount":1,"onCreateCodeUnits":1}}}'
+        clipboard_text=""
+        while IFS= read -r command; do
+          request_id=$(printf '%s' "$command" | sed -n 's/.*"requestId":"\\([^\"]*\\)".*/\\1/p')
+          case "$command" in
+            *start_activity*)
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"created"}}'
+              printf '%s\\n' '{"event":"view","view":{"type":"text","text":"Clipboard"}}'
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"started"}}'
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"resumed"}}'
+              ;;
+            *\\"operation\\":\\"write\\"*)
+              clipboard_text="hello from Swift"
+              printf '{"event":"clipboard","requestId":"%s","clipboard":{"operation":"write","text":"%s"}}\\n' "$request_id" "$clipboard_text"
+              ;;
+            *\\"operation\\":\\"read\\"*)
+              if [ -z "$clipboard_text" ]; then
+                printf '{"event":"clipboard","requestId":"%s","clipboard":{"operation":"read","text":null}}\\n' "$request_id"
+              else
+                printf '{"event":"clipboard","requestId":"%s","clipboard":{"operation":"read","text":"%s"}}\\n' "$request_id" "$clipboard_text"
+              fi
+              ;;
+            *shutdown*)
+              printf '%s\\n' '{"event":"stopped"}'
+              exit 0
+              ;;
+            *)
+              exit 92
+              ;;
+          esac
+        done
+        """
+    )
+    let session = RustRuntimeSession(runtimeURL: runtimeURL)
+
+    _ = try session.start(apkURL: apkURL)
+    #expect(try session.readClipboard() == nil)
+    try session.writeClipboard("ignored by fixture")
+    #expect(try session.readClipboard() == "hello from Swift")
+    session.stop()
+  }
 }

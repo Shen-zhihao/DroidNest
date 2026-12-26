@@ -13,13 +13,22 @@ struct RuntimeSessionCoordinatorTests {
       script: """
         #!/bin/sh
         printf '%s\\n' '{"event":"ready","data":{"package":{"packageName":"com.example.demo","versionCode":1,"versionName":"1","abis":[],"permissions":[]},"activity":{"className":"com.example.MainActivity","dexVersion":"035","declaredMethodCount":1,"onCreateCodeUnits":1}}}'
+        clipboard_text=""
         while IFS= read -r command; do
+          request_id=$(printf '%s' "$command" | sed -n 's/.*"requestId":"\\([^\"]*\\)".*/\\1/p')
           case "$command" in
             *start_activity*)
               printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"created"}}'
               printf '%s\\n' '{"event":"view","view":{"type":"text","text":"Hello"}}'
               printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"started"}}'
               printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"resumed"}}'
+              ;;
+            *operation*write*)
+              clipboard_text=$(printf '%s' "$command" | sed -n 's/.*"text":"\\([^\"]*\\)".*/\\1/p')
+              printf '{"event":"clipboard","requestId":"%s","clipboard":{"operation":"write","text":"%s"}}\\n' "$request_id" "$clipboard_text"
+              ;;
+            *operation*read*)
+              printf '{"event":"clipboard","requestId":"%s","clipboard":{"operation":"read","text":"%s"}}\\n' "$request_id" "$clipboard_text"
               ;;
             *shutdown*)
               printf '%s\\n' '{"event":"stopped"}'
@@ -68,6 +77,10 @@ struct RuntimeSessionCoordinatorTests {
     #expect(coordinator.isRunning(for: first.id))
     #expect(coordinator.isRunning(for: second.id))
     #expect(coordinator.info(for: first.id)?.activity.className == "com.example.MainActivity")
+    try coordinator.writeClipboard("first session", to: first.id)
+    try coordinator.writeClipboard("second session", to: second.id)
+    #expect(try coordinator.readClipboard(from: first.id) == "first session")
+    #expect(try coordinator.readClipboard(from: second.id) == "second session")
 
     coordinator.stop(for: first.id)
     #expect(coordinator.isRunning(for: first.id) == false)

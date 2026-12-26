@@ -343,3 +343,91 @@ fn session_reports_inspection_failure_before_starting() {
     assert_eq!(event["event"], "error");
     assert_eq!(event["error"]["code"], "package_not_found");
 }
+
+#[test]
+fn session_reads_and_writes_clipboard_per_session() {
+    let directory = TempDir::new();
+    let path = write_cli_apk(&directory);
+    let path_text = path.to_str().expect("utf-8 path");
+
+    let mut child = runtime()
+        .args(["session", path_text])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn runtime session");
+    let stdout = child.stdout.take().expect("session stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read ready event");
+
+    let mut stdin = child.stdin.take().expect("session stdin");
+    stdin
+        .write_all(
+            br#"{"command":"clipboard","requestId":"clipboard-empty-read","clipboard":{"operation":"read","text":null}}
+"#,
+        )
+        .expect("write empty clipboard read command");
+    stdin.flush().expect("flush empty clipboard read command");
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .expect("read empty clipboard event");
+    let empty_event: Value =
+        serde_json::from_str(line.trim()).expect("parse empty clipboard event");
+    assert_eq!(empty_event["event"], "clipboard");
+    assert_eq!(empty_event["clipboard"]["text"], Value::Null);
+
+    stdin
+        .write_all(
+            br#"{"command":"clipboard","requestId":"clipboard-write","clipboard":{"operation":"write","text":"hello from first"}}
+"#,
+        )
+        .expect("write clipboard command");
+    stdin.flush().expect("flush clipboard command");
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .expect("read clipboard write event");
+    let write_event: Value =
+        serde_json::from_str(line.trim()).expect("parse clipboard write event");
+    assert_eq!(write_event["event"], "clipboard");
+    assert_eq!(write_event["requestId"], "clipboard-write");
+    assert_eq!(write_event["clipboard"]["operation"], "write");
+    assert_eq!(write_event["clipboard"]["text"], "hello from first");
+
+    stdin
+        .write_all(
+            br#"{"command":"clipboard","requestId":"clipboard-read","clipboard":{"operation":"read","text":null}}
+"#,
+        )
+        .expect("write clipboard read command");
+    stdin.flush().expect("flush clipboard read command");
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .expect("read clipboard read event");
+    let read_event: Value = serde_json::from_str(line.trim()).expect("parse clipboard read event");
+    assert_eq!(read_event["event"], "clipboard");
+    assert_eq!(read_event["requestId"], "clipboard-read");
+    assert_eq!(read_event["clipboard"]["operation"], "read");
+    assert_eq!(read_event["clipboard"]["text"], "hello from first");
+
+    stdin
+        .write_all(b"{\"command\":\"shutdown\"}\n")
+        .expect("write shutdown command");
+    stdin.flush().expect("flush shutdown command");
+    drop(stdin);
+    line.clear();
+    reader.read_line(&mut line).expect("read destroyed event");
+    let destroyed: Value = serde_json::from_str(line.trim()).expect("parse destroyed event");
+    assert_eq!(destroyed["event"], "activity");
+    assert_eq!(destroyed["activity"]["state"], "destroyed");
+    line.clear();
+    reader.read_line(&mut line).expect("read stopped event");
+    assert_eq!(
+        serde_json::from_str::<Value>(line.trim()).unwrap()["event"],
+        "stopped"
+    );
+    assert!(child.wait().expect("wait for runtime session").success());
+}

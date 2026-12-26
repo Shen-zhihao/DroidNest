@@ -42,6 +42,8 @@ public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
         return "Activity 当前没有运行。"
       case "unsupported_opcode", "unsupported_method", "invalid_view_argument", "view_missing":
         return "当前 APK 使用了尚未支持的界面指令。"
+      case "invalid_clipboard_operation", "invalid_clipboard_request":
+        return "当前 APK 发起了无效的剪贴板请求。"
       default:
         return "无法启动该安装包。"
       }
@@ -378,6 +380,14 @@ public final class RustRuntimeSession {
     }
   }
 
+  public func writeClipboard(_ text: String) throws {
+    _ = try requestClipboard(operation: "write", text: text)
+  }
+
+  public func readClipboard() throws -> String? {
+    try requestClipboard(operation: "read", text: nil)
+  }
+
   deinit {
     if let process, process.isRunning {
       process.terminate()
@@ -422,6 +432,34 @@ public final class RustRuntimeSession {
     }
   }
 
+  private func requestClipboard(operation: String, text: String?) throws -> String? {
+    let requestID = UUID().uuidString
+    let request = RuntimeClipboardRequest(
+      command: "clipboard",
+      requestId: requestID,
+      clipboard: RuntimeClipboardOperation(operation: operation, text: text)
+    )
+    let data = try JSONEncoder().encode(request) + Data("\n".utf8)
+    guard let inputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try inputPipe.fileHandleForWriting.write(contentsOf: data)
+    guard let outputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    let response = try readEvent(from: outputPipe.fileHandleForReading)
+    if response.event == "error" {
+      throw RustRuntimeSessionError.rejected(code: response.error?.code ?? "unknown")
+    }
+    guard response.event == "clipboard",
+      response.requestId == requestID,
+      response.clipboard?.operation == operation
+    else {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+    return response.clipboard?.text
+  }
+
   private func terminateProcess() {
     if let process, process.isRunning {
       process.terminate()
@@ -450,6 +488,7 @@ private struct RuntimeSessionEventEnvelope: Decodable {
   let view: RuntimeViewNode?
   let error: RuntimeSessionErrorEnvelope?
   let ack: RuntimeAckEnvelope?
+  let clipboard: RuntimeClipboardEnvelope?
 }
 
 private struct RuntimeInputRequest: Encodable {
@@ -458,8 +497,24 @@ private struct RuntimeInputRequest: Encodable {
   let input: RuntimeInputEvent
 }
 
+private struct RuntimeClipboardRequest: Encodable {
+  let command: String
+  let requestId: String
+  let clipboard: RuntimeClipboardOperation
+}
+
+private struct RuntimeClipboardOperation: Encodable {
+  let operation: String
+  let text: String?
+}
+
 private struct RuntimeAckEnvelope: Decodable {
   let kind: String
+}
+
+private struct RuntimeClipboardEnvelope: Decodable {
+  let operation: String
+  let text: String?
 }
 
 private struct RuntimeSessionDataEnvelope: Decodable {

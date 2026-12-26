@@ -51,4 +51,18 @@ public final class RuntimeSessionCoordinator {
     }
     try session.sendInput(input)
   }
+
+  public func writeClipboard(_ text: String, to artifactID: ApkArtifact.ID) throws {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try session.writeClipboard(text)
+  }
+
+  public func readClipboard(from artifactID: ApkArtifact.ID) throws -> String? {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    return try session.readClipboard()
+  }
 }

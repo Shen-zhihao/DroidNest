@@ -109,6 +109,7 @@ fn run_session(path: PathBuf) -> ExitCode {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut line = String::new();
+    let mut clipboard_text: Option<String> = None;
     loop {
         line.clear();
         match input.read_line(&mut line) {
@@ -141,6 +142,77 @@ fn run_session(path: PathBuf) -> ExitCode {
                                 RuntimeSessionEvent::failure(
                                     "invalid_input",
                                     "input command requires requestId and input",
+                                ),
+                                0,
+                            ) != ExitCode::SUCCESS
+                            {
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                }
+                Ok(command) if command.command == "clipboard" => {
+                    match (command.request_id, command.clipboard) {
+                        (Some(request_id), Some(clipboard)) => match clipboard.operation.as_str() {
+                            "write" => match clipboard.text {
+                                Some(text) => {
+                                    clipboard_text = Some(text.clone());
+                                    if print_session_event(
+                                        RuntimeSessionEvent::clipboard(
+                                            request_id,
+                                            "write",
+                                            Some(text),
+                                        ),
+                                        0,
+                                    ) != ExitCode::SUCCESS
+                                    {
+                                        return ExitCode::from(2);
+                                    }
+                                }
+                                None => {
+                                    if print_session_event(
+                                        RuntimeSessionEvent::failure(
+                                            "invalid_clipboard_request",
+                                            "clipboard write requires text",
+                                        ),
+                                        0,
+                                    ) != ExitCode::SUCCESS
+                                    {
+                                        return ExitCode::from(2);
+                                    }
+                                }
+                            },
+                            "read" => {
+                                if print_session_event(
+                                    RuntimeSessionEvent::clipboard(
+                                        request_id,
+                                        "read",
+                                        clipboard_text.clone(),
+                                    ),
+                                    0,
+                                ) != ExitCode::SUCCESS
+                                {
+                                    return ExitCode::from(2);
+                                }
+                            }
+                            _ => {
+                                if print_session_event(
+                                    RuntimeSessionEvent::failure(
+                                        "invalid_clipboard_operation",
+                                        "clipboard operation must be read or write",
+                                    ),
+                                    0,
+                                ) != ExitCode::SUCCESS
+                                {
+                                    return ExitCode::from(2);
+                                }
+                            }
+                        },
+                        _ => {
+                            if print_session_event(
+                                RuntimeSessionEvent::failure(
+                                    "invalid_clipboard_request",
+                                    "clipboard command requires requestId and clipboard",
                                 ),
                                 0,
                             ) != ExitCode::SUCCESS
