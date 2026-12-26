@@ -175,6 +175,17 @@ private final class KeyboardCaptureNSView: NSView {
 private struct RuntimeViewRenderer: View {
   let node: RuntimeViewNode
   let onInput: (RuntimeInputEvent) -> Void
+  let usesDefaultPadding: Bool
+
+  init(
+    node: RuntimeViewNode,
+    onInput: @escaping (RuntimeInputEvent) -> Void,
+    usesDefaultPadding: Bool = true
+  ) {
+    self.node = node
+    self.onInput = onInput
+    self.usesDefaultPadding = usesDefaultPadding
+  }
 
   var body: some View {
     switch node {
@@ -183,7 +194,7 @@ private struct RuntimeViewRenderer: View {
         .font(.title2)
         .multilineTextAlignment(.center)
         .textSelection(.enabled)
-        .padding(32)
+        .padding(usesDefaultPadding ? 32 : 0)
     case .diagnostic(let title, let detail, _):
       VStack(spacing: 12) {
         Image(systemName: "exclamationmark.triangle")
@@ -203,7 +214,7 @@ private struct RuntimeViewRenderer: View {
         onInput(RuntimeInputEvent(kind: "click"))
       }
         .buttonStyle(.borderedProminent)
-        .padding(12)
+        .padding(usesDefaultPadding ? 12 : 0)
     case .image(let systemName):
       Image(systemName: systemName)
         .font(.system(size: 36, weight: .medium))
@@ -211,27 +222,43 @@ private struct RuntimeViewRenderer: View {
     case .column(let children, let spacing, let padding):
       VStack(alignment: .leading, spacing: CGFloat(spacing)) {
         ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-          RuntimeViewRenderer(node: child, onInput: onInput)
+          RuntimeViewRenderer(
+            node: child,
+            onInput: onInput,
+            usesDefaultPadding: usesDefaultPadding
+          )
         }
       }
       .padding(CGFloat(padding))
     case .row(let children, let spacing, let padding):
       HStack(spacing: CGFloat(spacing)) {
         ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-          RuntimeViewRenderer(node: child, onInput: onInput)
+          RuntimeViewRenderer(
+            node: child,
+            onInput: onInput,
+            usesDefaultPadding: usesDefaultPadding
+          )
         }
       }
       .padding(CGFloat(padding))
     case .scroll(let child, let padding):
       ScrollView {
-        RuntimeViewRenderer(node: child, onInput: onInput)
+        RuntimeViewRenderer(
+          node: child,
+          onInput: onInput,
+          usesDefaultPadding: usesDefaultPadding
+        )
           .padding(CGFloat(padding))
       }
     case .spacer(let width, let height):
       Spacer()
         .frame(width: width == 0 ? nil : CGFloat(width), height: height == 0 ? nil : CGFloat(height))
     case .layout(let child, let width, let height, let padding):
-      RuntimeViewRenderer(node: child, onInput: onInput)
+      RuntimeViewRenderer(
+        node: child,
+        onInput: onInput,
+        usesDefaultPadding: false
+      )
         .frame(width: width.pointValue)
         .frame(height: height.pointValue)
         .frame(
