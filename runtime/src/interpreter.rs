@@ -1099,6 +1099,7 @@ fn invoke_bridge(
         && dex
             .find_class(class_name)
             .and_then(|class| class.find_method(method_name))
+            .filter(|method| method.access_flags & 0x0008 == 0)
             .and_then(|method| method.code.as_ref())
             .is_some()
     {
@@ -1121,7 +1122,8 @@ fn invoke_bridge(
     {
         let owner_class_name = descriptor_to_class_name(dispatch_class_name.as_str())
             .unwrap_or_else(|| dispatch_class_name.clone());
-        let nested_arguments = if method.access_flags & 0x0008 != 0 {
+        let opcode_has_receiver = !matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE);
+        let nested_arguments = if method.access_flags & 0x0008 != 0 && opcode_has_receiver {
             arguments.get(1..).unwrap_or(&[])
         } else {
             arguments.as_slice()
