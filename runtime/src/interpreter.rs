@@ -552,8 +552,8 @@ fn decode_invoke(
     program_counter: usize,
 ) -> Result<(u32, Vec<u16>), InterpreterError> {
     let register_specification = (instruction >> 8) as u8;
-    let argument_count = usize::from(register_specification & 0x0f);
-    let fifth_register = u16::from(register_specification >> 4);
+    let argument_count = usize::from(register_specification >> 4);
+    let fifth_register = u16::from(register_specification & 0x0f);
     if argument_count > 5 {
         return Err(InterpreterError::InvalidInstruction);
     }
