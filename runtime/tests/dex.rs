@@ -1,8 +1,6 @@
 mod support;
 
-use std::path::Path;
-
-use droidnest_runtime::{DexFile, load_apk_activity};
+use droidnest_runtime::DexFile;
 use support::build_minimal_dex;
 
 #[test]
@@ -56,10 +54,11 @@ fn rejects_truncated_or_invalid_dex() {
 
 #[test]
 fn reads_parameter_types_from_real_airhand_dex() {
-    let apk = Path::new(
-        "/Users/shenzhihao/project/work/like-desk/src/airhand/android/app/build/outputs/apk/release/Airhand-1.0.3-release.apk",
-    );
-    let loaded = load_apk_activity(apk).expect("load real Airhand APK");
+    let Some(apk) = std::env::var_os("DROIDNEST_AIRHAND_APK") else {
+        return;
+    };
+    let loaded = droidnest_runtime::load_apk_activity(std::path::Path::new(&apk))
+        .expect("load real Airhand APK");
     let method = loaded
         .dex
         .find_class("Lc/h;")

@@ -51,7 +51,7 @@
 - `InterpreterError::ExecutionLimit`
 - `interpret_activity_on_create(...) -> Result<ActivityExecution, InterpreterError>`
 
-- [ ] Parse proto return and parameter types into `DexMethodReference`.
+- [x] Parse proto return and parameter types into `DexMethodReference`.
 - [ ] Distinguish void, object, integer and wide method results in `move-result*`.
 - [ ] Add a hard instruction count and call depth limit with stable `execution_limit` diagnostics.
 - [ ] Add tests for malformed branches, loop limits, 35c/3rc calls, and wide register pairs.

@@ -753,13 +753,16 @@ fn invoke_bridge(
         .into_iter()
         .enumerate()
         .map(|(index, value)| {
-            let parameter_index = if matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE) {
-                Some(index)
-            } else if index > 0 {
-                Some(index - 1)
-            } else {
-                None
-            };
+            let parameter_word_index =
+                if matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE) {
+                    Some(index)
+                } else if index > 0 {
+                    Some(index - 1)
+                } else {
+                    None
+                };
+            let parameter_index = parameter_word_index
+                .and_then(|word_index| parameter_index_for_word(word_index, parameter_types));
             if matches!(value, RegisterValue::Object)
                 && let Some(parameter_index) = parameter_index
                 && let Some(class_name) = parameter_types.get(parameter_index)
@@ -1045,6 +1048,14 @@ fn invoke_bridge(
         )));
         return Ok(Some(RegisterValue::Object));
     }
+    let has_internal_code = dex
+        .find_class(class_name)
+        .and_then(|class| class.find_method(method_name))
+        .and_then(|method| method.code.as_ref())
+        .is_some();
+    if call_depth >= 8 && has_internal_code {
+        return Err(InterpreterError::ExecutionLimit);
+    }
     if call_depth < 8
         && let Some(class) = dex.find_class(class_name)
         && let Some(method) = class.find_method(method_name)
@@ -1064,19 +1075,15 @@ fn invoke_bridge(
             Ok(nested) => nested,
             Err(error) => {
                 let operation = format!("{}->{}", class_name, method_name);
-                if root_view.is_none() {
-                    *root_view = Some(BasicView::diagnostic_with_operation(
-                        "Activity 已启动",
-                        format!("{operation} 执行失败：{error}"),
-                        Some(operation),
-                    ));
-                }
+                *root_view = Some(BasicView::diagnostic_with_operation(
+                    "Activity 已启动",
+                    format!("{operation} 执行失败：{error}"),
+                    Some(operation),
+                ));
                 return Ok(Some(RegisterValue::Object));
             }
         };
-        if root_view.is_none() || !nested.root_view.is_diagnostic() {
-            *root_view = Some(nested.root_view);
-        }
+        *root_view = Some(nested.root_view);
         if nested.next_activity_class.is_some() {
             *next_activity_class = nested.next_activity_class;
         }
@@ -1109,6 +1116,22 @@ fn invoke_bridge(
         method_name: method_name.to_string(),
         opcode,
     })
+}
+
+fn parameter_index_for_word(word_index: usize, parameter_types: &[String]) -> Option<usize> {
+    let mut current_word = 0usize;
+    for (parameter_index, parameter_type) in parameter_types.iter().enumerate() {
+        let width = if parameter_type == "J" || parameter_type == "D" {
+            2
+        } else {
+            1
+        };
+        if word_index < current_word + width {
+            return Some(parameter_index);
+        }
+        current_word += width;
+    }
+    None
 }
 
 fn descriptor_to_class_name(descriptor: &str) -> Option<String> {
