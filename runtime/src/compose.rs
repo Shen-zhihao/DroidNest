@@ -36,6 +36,12 @@ impl ComposeBridge {
             Some(blocking_method),
         )
     }
+
+    pub fn direct_text_call(method_name: &str, text: Option<&str>) -> Option<BasicView> {
+        (method_name == "Text")
+            .then(|| text.map(BasicView::text))
+            .flatten()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

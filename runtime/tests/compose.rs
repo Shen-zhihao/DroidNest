@@ -59,3 +59,16 @@ fn keeps_compose_blocker_as_a_diagnostic_view() {
         }
     );
 }
+
+#[test]
+fn extracts_only_verified_direct_compose_text_calls() {
+    assert_eq!(
+        ComposeBridge::direct_text_call("Text", Some("Hello")),
+        Some(BasicView::text("Hello"))
+    );
+    assert_eq!(ComposeBridge::direct_text_call("Text", None), None);
+    assert_eq!(
+        ComposeBridge::direct_text_call("Column", Some("Hello")),
+        None
+    );
+}

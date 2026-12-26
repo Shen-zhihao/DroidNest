@@ -996,6 +996,22 @@ fn invoke_bridge(
         return Ok(None);
     }
     if class_name.contains("androidx/compose") {
+        let text = arguments.first().and_then(|value| match value {
+            RegisterValue::String(text) => Some(text.as_str()),
+            _ => None,
+        });
+        if let Some(view) = ComposeBridge::direct_text_call(method_name, text) {
+            if !root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
+                if let Some(root) = root_view.as_mut() {
+                    if !root.append_child(view.clone()) {
+                        *root = view.clone();
+                    }
+                } else {
+                    *root_view = Some(view.clone());
+                }
+            }
+            return Ok(Some(RegisterValue::View(view)));
+        }
         *root_view = Some(ComposeBridge::diagnostic_for(format!(
             "{}->{}",
             class_name, method_name
