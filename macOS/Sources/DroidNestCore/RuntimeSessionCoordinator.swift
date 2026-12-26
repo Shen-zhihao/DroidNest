@@ -110,15 +110,6 @@ public final class RuntimeSessionCoordinator {
   }
 
   private static func storageDirectoryName(for artifact: ApkArtifact) -> String {
-    let packageName = artifact.packageInfo.packageName
-    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
-    guard packageName.isEmpty == false,
-      packageName != ".",
-      packageName != "..",
-      packageName.unicodeScalars.allSatisfy({ allowed.contains($0) })
-    else {
-      return artifact.id.uuidString
-    }
-    return packageName
+    artifact.id.uuidString
   }
 }

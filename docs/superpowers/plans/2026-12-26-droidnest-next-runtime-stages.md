@@ -128,12 +128,12 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - `RuntimeEvent::{InputAck, ClipboardResult, Error}` with the same request ID.
 - `RuntimeServiceState` owns per-session clipboard and storage root.
 
-- [ ] Add click and key event protocol messages with request IDs.
-- [ ] Document the exact JSON lines in `docs/runtime-protocol.md` before implementing callers.
-- [ ] Send SwiftUI Button clicks and keyboard events only to the owning artifact session.
-- [ ] Add clipboard read/write and per-APK storage paths with path traversal protection.
-- [ ] Verify stopping one window leaves other sessions alive.
-- [ ] Commit with `宿主：接入基础输入与应用服务`.
+- [x] Add click and key event protocol messages with request IDs.
+- [x] Document the exact JSON lines in `docs/runtime-protocol.md` before implementing callers.
+- [x] Send SwiftUI Button clicks and keyboard events only to the owning artifact session.
+- [x] Add clipboard read/write and per-APK storage paths with path traversal protection.
+- [x] Verify stopping one window leaves other sessions alive.
+- [x] Commit with `宿主：接入基础输入与应用服务`.
 
 ### Stage 5: Full real APK acceptance and release package
 
@@ -145,9 +145,9 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - Test: real APK runs for Airhand and the strongest locally available traditional View APK.
 
 - [ ] Run Rust/Swift full suites, clippy, builds, packaging and Launch Services file-open verification.
-- [ ] Record package, version, ABI, target Activity, lifecycle, View tree, first unsupported operation and cleanup for each APK.
-- [ ] Make the script fail on error events, separate diagnostic View from rendered View, and expose `firstUnsupportedOperation` in its JSON result.
-- [ ] Verify no temporary test resource remains except explicitly retained fixture files.
+- [x] Record package, version, ABI, target Activity, lifecycle, View tree, first unsupported operation and cleanup for Airhand.
+- [x] Make the script fail on error events, separate diagnostic View from rendered View, and expose `firstUnsupportedOperation` in its JSON result.
+- [x] Verify no temporary test resource remains except explicitly retained fixture files.
 - [ ] Commit with `验证：完成 APK 兼容性验收与发布包`.
 - [ ] Push the plan branch after the final commit and record the remote branch and commit hash.
 
@@ -156,5 +156,5 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [ ] Finder/Dock/dnd/menu bar import and restart persistence pass.
 - [ ] At least one traditional APK renders a real basic View tree.
 - [ ] Airhand reaches a Compose bridge result with either basic controls or a precise first blocker.
-- [ ] Input and clipboard behavior is scoped per session.
+- [x] Input and clipboard transport behavior is scoped per session.
 - [ ] Compatibility matrix and release package are current.

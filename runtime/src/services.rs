@@ -120,12 +120,7 @@ impl RuntimeServiceState {
         let root = fs::canonicalize(root).map_err(|error| StorageError::Io(error.to_string()))?;
         let candidate = root.join(relative_path);
         let parent = candidate.parent().ok_or(StorageError::InvalidRequest)?;
-        fs::create_dir_all(parent).map_err(|error| StorageError::Io(error.to_string()))?;
-        let canonical_parent =
-            fs::canonicalize(parent).map_err(|error| StorageError::Io(error.to_string()))?;
-        if !canonical_parent.starts_with(&root) {
-            return Err(StorageError::PathTraversal);
-        }
+        create_parent_directories(&root, parent)?;
         if let Ok(metadata) = fs::symlink_metadata(&candidate) {
             if metadata.file_type().is_symlink() {
                 return Err(StorageError::PathTraversal);
@@ -138,6 +133,41 @@ impl RuntimeServiceState {
         }
         Ok(candidate)
     }
+}
+
+fn create_parent_directories(root: &Path, parent: &Path) -> Result<(), StorageError> {
+    let relative_parent = parent
+        .strip_prefix(root)
+        .map_err(|_| StorageError::PathTraversal)?;
+    let mut current = root.to_path_buf();
+    for component in relative_parent.components() {
+        let Component::Normal(component) = component else {
+            return Err(StorageError::PathTraversal);
+        };
+        let next = current.join(component);
+        match fs::symlink_metadata(&next) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(StorageError::PathTraversal);
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(StorageError::Io(
+                    "storage parent is not a directory".to_string(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&next).map_err(|error| StorageError::Io(error.to_string()))?;
+            }
+            Err(error) => return Err(StorageError::Io(error.to_string())),
+        }
+        let canonical =
+            fs::canonicalize(&next).map_err(|error| StorageError::Io(error.to_string()))?;
+        if !canonical.starts_with(root) {
+            return Err(StorageError::PathTraversal);
+        }
+        current = canonical;
+    }
+    Ok(())
 }
 
 fn safe_relative_path(relative_path: &str) -> Result<PathBuf, StorageError> {

@@ -90,6 +90,14 @@ Basic View event:
 {"event":"view","view":{"type":"text","text":"Hello from DroidNest"}}
 ```
 
+Diagnostic View events use the distinct `diagnostic` type. When the runtime
+knows the first blocked call, the node also includes
+`firstUnsupportedOperation`.
+
+```json
+{"event":"view","view":{"type":"diagnostic","title":"Compose Runtime","detail":"Compose Runtime 桥接停在 Ly0/f0;->setContent","firstUnsupportedOperation":"Ly0/f0;->setContent"}}
+```
+
 The supported lifecycle commands are `{"command":"start_activity"}`, `{"command":"stop_activity"}`, and `{"command":"shutdown"}`. `stop_activity` emits `paused`, `stopped`, and `destroyed`. `shutdown` performs the same cleanup when the Activity is running, then emits the `stopped` event and exits with code `0`.
 
 Input commands carry a request ID and are acknowledged by the same session.
@@ -99,7 +107,7 @@ Input commands carry a request ID and are acknowledged by the same session.
 ```
 
 ```json
-{"event":"ack","requestId":"input-1","ack":{"kind":"pointerDown"}}
+{"event":"ack","requestId":"input-1","ack":{"kind":"pointerDown","handled":false}}
 ```
 
 Keyboard events use the same input command and are scoped to the session that
@@ -112,12 +120,13 @@ name supplied by the host. `modifiers` contains zero or more of `shift`,
 ```
 
 ```json
-{"event":"ack","requestId":"key-1","ack":{"kind":"keyDown"}}
+{"event":"ack","requestId":"key-1","ack":{"kind":"keyDown","handled":false}}
 ```
 
 The host emits a matching `keyUp` event when the native key-up event arrives.
-The runtime acknowledges both events without forwarding them to another
-session.
+The runtime acknowledges both events in the owning session. `handled:false`
+means the current runtime has accepted the transport message but has not yet
+dispatched it into Android View or Activity behavior.
 
 Clipboard commands keep their state inside one runtime session. A new session
 starts with an empty clipboard, and stopping the session discards its value.

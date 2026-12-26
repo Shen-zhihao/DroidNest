@@ -184,7 +184,7 @@ private struct RuntimeViewRenderer: View {
         .multilineTextAlignment(.center)
         .textSelection(.enabled)
         .padding(32)
-    case .diagnostic(let title, let detail):
+    case .diagnostic(let title, let detail, _):
       VStack(spacing: 12) {
         Image(systemName: "exclamationmark.triangle")
           .font(.system(size: 32))

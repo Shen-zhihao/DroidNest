@@ -86,7 +86,7 @@ public struct RuntimeActivityInfo: Codable, Equatable, Sendable {
 
 public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   case text(String)
-  case diagnostic(title: String, detail: String)
+  case diagnostic(title: String, detail: String, firstUnsupportedOperation: String?)
   case button(String)
   case image(String)
   case column(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
@@ -99,6 +99,7 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     case text
     case title
     case detail
+    case firstUnsupportedOperation
     case systemName
     case children
     case spacing
@@ -116,7 +117,11 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     case "diagnostic":
       self = .diagnostic(
         title: try container.decode(String.self, forKey: .title),
-        detail: try container.decode(String.self, forKey: .detail)
+        detail: try container.decode(String.self, forKey: .detail),
+        firstUnsupportedOperation: try container.decodeIfPresent(
+          String.self,
+          forKey: .firstUnsupportedOperation
+        )
       )
     case "button":
       self = .button(try container.decode(String.self, forKey: .text))
@@ -159,10 +164,14 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     case .text(let text):
       try container.encode("text", forKey: .type)
       try container.encode(text, forKey: .text)
-    case .diagnostic(let title, let detail):
+    case .diagnostic(let title, let detail, let firstUnsupportedOperation):
       try container.encode("diagnostic", forKey: .type)
       try container.encode(title, forKey: .title)
       try container.encode(detail, forKey: .detail)
+      try container.encodeIfPresent(
+        firstUnsupportedOperation,
+        forKey: .firstUnsupportedOperation
+      )
     case .button(let text):
       try container.encode("button", forKey: .type)
       try container.encode(text, forKey: .text)
@@ -380,6 +389,9 @@ public final class RustRuntimeSession {
       throw RustRuntimeSessionError.runtimeFailed
     }
     let response = try readEvent(from: outputPipe.fileHandleForReading)
+    if response.event == "error" {
+      throw RustRuntimeSessionError.rejected(code: response.error?.code ?? "unknown")
+    }
     guard response.event == "ack",
       response.requestId == requestID,
       response.ack?.kind == input.kind
@@ -572,6 +584,7 @@ private struct RuntimeStorageOperation: Encodable {
 
 private struct RuntimeAckEnvelope: Decodable {
   let kind: String
+  let handled: Bool?
 }
 
 private struct RuntimeClipboardEnvelope: Decodable {

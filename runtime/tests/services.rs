@@ -56,3 +56,23 @@ fn storage_requires_an_explicit_root() {
         Err(StorageError::Unavailable)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn storage_rejects_symlink_parent_without_creating_outside_root() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new();
+    let root = directory.join("app-data");
+    let outside = directory.join("outside");
+    std::fs::create_dir_all(&root).expect("create storage root");
+    std::fs::create_dir_all(&outside).expect("create outside directory");
+    symlink(&outside, root.join("link")).expect("create storage symlink");
+    let services = RuntimeServiceState::new(Some(root));
+
+    assert_eq!(
+        services.write_storage("link/new/state.txt", Some("blocked")),
+        Err(StorageError::PathTraversal)
+    );
+    assert!(!outside.join("new").exists());
+}

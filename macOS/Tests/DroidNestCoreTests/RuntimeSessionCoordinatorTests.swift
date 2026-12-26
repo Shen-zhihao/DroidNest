@@ -76,7 +76,7 @@ struct RuntimeSessionCoordinatorTests {
       fileName: "second.apk",
       byteCount: 3,
       packageInfo: ApkPackageInfo(
-        packageName: "com.example.second",
+        packageName: "com.example.first",
         versionCode: 1,
         versionName: "1",
         abis: [],

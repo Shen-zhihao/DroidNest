@@ -98,7 +98,8 @@ final class AppModel: ObservableObject {
     } catch {
       runtimeViews[artifact.id] = .diagnostic(
         title: "Activity 暂不可运行",
-        detail: error.localizedDescription
+        detail: error.localizedDescription,
+        firstUnsupportedOperation: nil
       )
       runtimeActivityInfos.removeValue(forKey: artifact.id)
       notice = error.localizedDescription

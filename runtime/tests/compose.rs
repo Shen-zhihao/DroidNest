@@ -47,3 +47,15 @@ fn builds_minimal_compose_row() {
         }
     );
 }
+
+#[test]
+fn keeps_compose_blocker_as_a_diagnostic_view() {
+    assert_eq!(
+        ComposeBridge::diagnostic_for("Ly0/f0;->setContent"),
+        BasicView::Diagnostic {
+            title: "Compose Runtime".to_string(),
+            detail: "Compose Runtime 桥接停在 Ly0/f0;->setContent".to_string(),
+            first_unsupported_operation: Some("Ly0/f0;->setContent".to_string()),
+        }
+    );
+}

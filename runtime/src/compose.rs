@@ -29,14 +29,12 @@ impl ComposeBridge {
     }
 
     pub fn diagnostic_for(blocking_method: impl Into<String>) -> BasicView {
-        let mut builder = Self::new().begin_content();
-        builder.text("Compose Activity");
-        builder.text(format!(
-            "Compose Runtime 桥接停在 {}",
-            blocking_method.into()
-        ));
-        builder.button("等待 Compose 布局桥接");
-        builder.finish()
+        let blocking_method = blocking_method.into();
+        BasicView::diagnostic_with_operation(
+            "Compose Runtime",
+            format!("Compose Runtime 桥接停在 {blocking_method}"),
+            Some(blocking_method),
+        )
     }
 }
 

@@ -181,14 +181,20 @@ pub fn interpret_activity_on_create_with_resources(
         .ok_or(InterpreterError::InvalidMethodReference)?;
     let Some(method) = class.find_method("onCreate") else {
         return Ok(ActivityExecution {
-            root_view: BasicView::text(activity_class_name),
+            root_view: BasicView::diagnostic(
+                "Activity 已启动",
+                format!("{activity_class_name} 没有可执行的 onCreate。"),
+            ),
             executed_instructions: 0,
             next_activity_class: None,
         });
     };
     let Some(code) = method.code.as_ref() else {
         return Ok(ActivityExecution {
-            root_view: BasicView::text(activity_class_name),
+            root_view: BasicView::diagnostic(
+                "Activity 已启动",
+                format!("{activity_class_name} 的 onCreate 没有可执行代码。"),
+            ),
             executed_instructions: 0,
             next_activity_class: None,
         });
@@ -632,6 +638,7 @@ fn execute_method(
 }
 
 fn diagnostic_view(activity_class_name: &str, call_trace: &[String]) -> BasicView {
+    let first_unsupported_operation = call_trace.get(call_trace.len().saturating_sub(4)).cloned();
     let detail = if call_trace.is_empty() {
         format!(
             "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
@@ -645,7 +652,7 @@ fn diagnostic_view(activity_class_name: &str, call_trace: &[String]) -> BasicVie
             call_trace[start..].join("、")
         )
     };
-    BasicView::diagnostic("Activity 已启动", detail)
+    BasicView::diagnostic_with_operation("Activity 已启动", detail, first_unsupported_operation)
 }
 
 fn decode_invoke(
@@ -954,6 +961,13 @@ fn invoke_bridge(
         )));
         return Ok(Some(RegisterValue::Object));
     }
+    if method_name == "setContent" {
+        *root_view = Some(ComposeBridge::diagnostic_for(format!(
+            "{}->{}",
+            class_name, method_name
+        )));
+        return Ok(Some(RegisterValue::Object));
+    }
     if call_depth < 8
         && let Some(class) = dex.find_class(class_name)
         && let Some(method) = class.find_method(method_name)
@@ -973,19 +987,12 @@ fn invoke_bridge(
             Ok(nested) => nested,
             Err(_) => return Ok(Some(RegisterValue::Object)),
         };
-        if !nested.root_view.is_diagnostic() {
+        if root_view.is_none() || !nested.root_view.is_diagnostic() {
             *root_view = Some(nested.root_view);
         }
         if nested.next_activity_class.is_some() {
             *next_activity_class = nested.next_activity_class;
         }
-        return Ok(Some(RegisterValue::Object));
-    }
-    if method_name == "setContent" {
-        *root_view = Some(ComposeBridge::diagnostic_for(format!(
-            "{}->{}",
-            class_name, method_name
-        )));
         return Ok(Some(RegisterValue::Object));
     }
     if matches!(

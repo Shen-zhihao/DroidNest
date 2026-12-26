@@ -9,6 +9,12 @@ pub enum BasicView {
     Diagnostic {
         title: String,
         detail: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "firstUnsupportedOperation"
+        )]
+        first_unsupported_operation: Option<String>,
     },
     Button {
         text: String,
@@ -46,9 +52,18 @@ impl BasicView {
     }
 
     pub fn diagnostic(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::diagnostic_with_operation(title, detail, None)
+    }
+
+    pub fn diagnostic_with_operation(
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        first_unsupported_operation: Option<String>,
+    ) -> Self {
         Self::Diagnostic {
             title: title.into(),
             detail: detail.into(),
+            first_unsupported_operation,
         }
     }
 

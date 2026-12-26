@@ -70,6 +70,43 @@ struct RustRuntimeSessionTests {
   }
 
   @Test
+  func mapsInputErrorEventToRejectedCode() throws {
+    let directory = try TemporaryDirectory()
+    let apkURL = directory.url.appendingPathComponent("input-error.apk")
+    let runtimeURL = try directory.writeExecutable(
+      "droidnest-runtime",
+      script: """
+        #!/bin/sh
+        printf '%s\\n' '{"event":"ready","data":{"package":{"packageName":"com.example.input","versionCode":1,"versionName":"1","abis":[],"permissions":[]},"activity":{"className":"com.example.MainActivity","dexVersion":"035","declaredMethodCount":1,"onCreateCodeUnits":1}}}'
+        while IFS= read -r command; do
+          case "$command" in
+            *start_activity*)
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"created"}}'
+              printf '%s\\n' '{"event":"view","view":{"type":"text","text":"Input"}}'
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"started"}}'
+              printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"resumed"}}'
+              ;;
+            *input*)
+              printf '%s\\n' '{"event":"error","error":{"code":"input_rejected","message":"not dispatched"}}'
+              ;;
+            *shutdown*)
+              printf '%s\\n' '{"event":"stopped"}'
+              exit 0
+              ;;
+          esac
+        done
+        """
+    )
+    let session = RustRuntimeSession(runtimeURL: runtimeURL)
+
+    _ = try session.start(apkURL: apkURL)
+    #expect(throws: RustRuntimeSessionError.rejected(code: "input_rejected")) {
+      try session.sendInput(RuntimeInputEvent(kind: "keyDown", key: "a"))
+    }
+    session.stop()
+  }
+
+  @Test
   func readsAndWritesClipboardThroughTheRuntimeSession() throws {
     let directory = try TemporaryDirectory()
     let apkURL = directory.url.appendingPathComponent("clipboard.apk")

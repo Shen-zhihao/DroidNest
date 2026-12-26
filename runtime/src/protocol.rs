@@ -44,6 +44,7 @@ pub struct RuntimeInputEvent {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeAck {
     pub kind: String,
+    pub handled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,7 +205,10 @@ impl RuntimeSessionEvent {
             activity: None,
             view: None,
             error: None,
-            ack: Some(RuntimeAck { kind: kind.into() }),
+            ack: Some(RuntimeAck {
+                kind: kind.into(),
+                handled: false,
+            }),
             clipboard: None,
             storage: None,
         }
