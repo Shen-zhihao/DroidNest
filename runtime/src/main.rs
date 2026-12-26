@@ -113,6 +113,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
             declared_method_count: loaded_activity.declared_method_count,
             on_create_code_units: loaded_activity.on_create_code_units,
         },
+        launch_activity: activity_class_name.clone(),
     };
 
     if print_session_event(RuntimeSessionEvent::ready(session_data), 0) != ExitCode::SUCCESS {

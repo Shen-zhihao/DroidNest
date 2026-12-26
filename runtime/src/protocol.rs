@@ -90,6 +90,8 @@ pub struct RuntimeActivityInfo {
 pub struct RuntimeSessionData {
     pub package: ApkInfo,
     pub activity: RuntimeActivityInfo,
+    #[serde(rename = "launchActivity")]
+    pub launch_activity: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

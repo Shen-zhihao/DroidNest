@@ -73,7 +73,8 @@ Ready event:
       "dexVersion": "035",
       "declaredMethodCount": 3,
       "onCreateCodeUnits": 12
-    }
+    },
+    "launchActivity": "com.example.notes.MainActivity"
   }
 }
 ```
@@ -83,6 +84,10 @@ Activity event:
 ```json
 {"event":"activity","activity":{"className":"com.example.notes.MainActivity","state":"resumed"}}
 ```
+
+`ready.data.launchActivity` records the manifest launcher Activity. Each
+`activity` event records the currently active Activity, so a bounded launcher
+redirect can change the lifecycle class without changing the launch identity.
 
 Basic View event:
 

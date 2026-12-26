@@ -204,15 +204,21 @@ public struct RustRuntimeSessionInfo: Codable, Equatable, Sendable {
   public let packageInfo: ApkPackageInfo
   public let activity: RuntimeActivityInfo
   public let rootView: RuntimeViewNode
+  public let launchActivityClassName: String
+  public let activeActivityClassName: String
 
   public init(
     packageInfo: ApkPackageInfo,
     activity: RuntimeActivityInfo,
-    rootView: RuntimeViewNode
+    rootView: RuntimeViewNode,
+    launchActivityClassName: String? = nil,
+    activeActivityClassName: String? = nil
   ) {
     self.packageInfo = packageInfo
     self.activity = activity
     self.rootView = rootView
+    self.launchActivityClassName = launchActivityClassName ?? activity.className
+    self.activeActivityClassName = activeActivityClassName ?? activity.className
   }
 }
 
@@ -316,6 +322,8 @@ public final class RustRuntimeSession {
         RuntimeActivityState.resumed,
       ]
       var expectedStateIndex = 0
+      let launchActivityClassName = sessionData.launchActivity ?? sessionData.activity.className
+      var activeActivityClassName: String?
       while expectedStateIndex < expectedStates.count {
         let activityEvent = try readEvent(from: outputPipe.fileHandleForReading)
         if activityEvent.event == "view" {
@@ -328,7 +336,6 @@ public final class RustRuntimeSession {
         let expectedState = expectedStates[expectedStateIndex]
         guard activityEvent.event == "activity",
           let activity = activityEvent.activity,
-          activity.className == sessionData.activity.className,
           let state = RuntimeActivityState(rawValue: activity.state),
           state == expectedState
         else {
@@ -337,16 +344,32 @@ public final class RustRuntimeSession {
           }
           throw RustRuntimeSessionError.invalidResponse
         }
+        if let activeActivityClassName {
+          guard activeActivityClassName == activity.className else {
+            throw RustRuntimeSessionError.invalidResponse
+          }
+        } else {
+          activeActivityClassName = activity.className
+        }
         activityState = state
         expectedStateIndex += 1
       }
       guard let rootView = activityView else {
         throw RustRuntimeSessionError.invalidResponse
       }
+      let resolvedActiveActivityClassName = activeActivityClassName ?? sessionData.activity.className
+      let activityInfo = RuntimeActivityInfo(
+        className: resolvedActiveActivityClassName,
+        dexVersion: sessionData.activity.dexVersion,
+        declaredMethodCount: sessionData.activity.declaredMethodCount,
+        onCreateCodeUnits: sessionData.activity.onCreateCodeUnits
+      )
       return RustRuntimeSessionInfo(
         packageInfo: sessionData.package,
-        activity: sessionData.activity,
-        rootView: rootView
+        activity: activityInfo,
+        rootView: rootView,
+        launchActivityClassName: launchActivityClassName,
+        activeActivityClassName: resolvedActiveActivityClassName
       )
     } catch let error as RustRuntimeSessionError {
       terminateProcess()
@@ -601,6 +624,7 @@ private struct RuntimeStorageEnvelope: Decodable {
 private struct RuntimeSessionDataEnvelope: Decodable {
   let package: ApkPackageInfo
   let activity: RuntimeActivityInfo
+  let launchActivity: String?
 }
 
 private struct RuntimeActivityStateEnvelope: Decodable {

@@ -247,6 +247,10 @@ fn session_performs_ready_handshake_and_stops_on_command() {
         ready["data"]["activity"]["className"],
         "com.example.cli.MainActivity"
     );
+    assert_eq!(
+        ready["data"]["launchActivity"],
+        "com.example.cli.MainActivity"
+    );
     assert_eq!(ready["data"]["activity"]["onCreateCodeUnits"], 30);
 
     let mut stdin = child.stdin.take().expect("session stdin");

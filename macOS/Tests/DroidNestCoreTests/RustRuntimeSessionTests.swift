@@ -18,10 +18,10 @@ struct RustRuntimeSessionTests {
       while IFS= read -r command; do
         case "$command" in
           *start_activity*)
-            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"created"}}'
+            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.RedirectedActivity","state":"created"}}'
             printf '%s\\n' '{"event":"view","view":{"type":"text","text":"Hello from DroidNest"}}'
-            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"started"}}'
-            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"resumed"}}'
+            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.RedirectedActivity","state":"started"}}'
+            printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.RedirectedActivity","state":"resumed"}}'
             ;;
           *shutdown*)
             printf '%s\\n' '{"event":"stopped"}'
@@ -39,7 +39,9 @@ struct RustRuntimeSessionTests {
     let packageInfo = try session.start(apkURL: apkURL)
 
     #expect(packageInfo.packageInfo.packageName == "com.example.demo")
-    #expect(packageInfo.activity.className == "com.example.MainActivity")
+    #expect(packageInfo.activity.className == "com.example.RedirectedActivity")
+    #expect(packageInfo.launchActivityClassName == "com.example.MainActivity")
+    #expect(packageInfo.activeActivityClassName == "com.example.RedirectedActivity")
     #expect(packageInfo.activity.dexVersion == "035")
     #expect(packageInfo.activity.onCreateCodeUnits == 1)
     #expect(packageInfo.rootView == .text("Hello from DroidNest"))
