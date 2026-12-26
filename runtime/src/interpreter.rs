@@ -205,6 +205,7 @@ enum RegisterValue {
     View(BasicView),
     Class(String),
     Instance { class_name: String },
+    List(Vec<RegisterValue>),
     Intent { target_class: Option<String> },
     Object,
 }
@@ -491,6 +492,8 @@ fn execute_method(
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let value = if type_descriptor == "Landroid/content/Intent;" {
                     RegisterValue::Intent { target_class: None }
+                } else if type_descriptor == "Ljava/util/ArrayList;" {
+                    RegisterValue::List(Vec::new())
                 } else if type_descriptor.ends_with("ComposeView;") {
                     RegisterValue::View(ComposeBridge::diagnostic())
                 } else if type_descriptor.contains("LinearLayout")
@@ -1199,6 +1202,62 @@ fn invoke_bridge(
         && matches!(method_name, "b" | "c" | "d" | "e" | "g" | "h")
     {
         return Ok(None);
+    }
+    if class_name == "LM/G0;" && method_name == "K" && return_type == "V" {
+        return Ok(None);
+    }
+    if (class_name == "Ljava/util/ArrayList;" || class_name == "Ljava/util/List;")
+        && let Some(list) = arguments.first().and_then(|value| match value {
+            RegisterValue::List(list) => Some(list.clone()),
+            RegisterValue::Instance { class_name } if class_name == "Ljava/util/ArrayList;" => {
+                Some(Vec::new())
+            }
+            _ => None,
+        })
+    {
+        let receiver_register = argument_registers.first().copied();
+        let mut updated = list;
+        let index = arguments.get(1).and_then(|value| match value {
+            RegisterValue::Int(value) if *value >= 0 => usize::try_from(*value).ok(),
+            _ => None,
+        });
+        let result = match method_name {
+            "add" => {
+                if let Some(value) = arguments.get(1) {
+                    updated.push(value.clone());
+                }
+                Some(RegisterValue::Int(1))
+            }
+            "isEmpty" => Some(RegisterValue::Int(i32::from(updated.is_empty()))),
+            "size" => Some(RegisterValue::Int(updated.len() as i32)),
+            "get" => index.and_then(|index| updated.get(index).cloned()),
+            "remove" => index.and_then(|index| {
+                if index < updated.len() {
+                    Some(updated.remove(index))
+                } else {
+                    None
+                }
+            }),
+            "set" => index.and_then(|index| {
+                let value = arguments.get(2)?.clone();
+                if index < updated.len() {
+                    Some(std::mem::replace(&mut updated[index], value))
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        };
+        if let Some(receiver_register) = receiver_register {
+            set_register(
+                registers,
+                usize::from(receiver_register),
+                RegisterValue::List(updated),
+            )?;
+        }
+        if result.is_some() || matches!(method_name, "add" | "isEmpty" | "size") {
+            return Ok(result);
+        }
     }
     if class_name == "Ljava/util/Iterator;" && method_name == "hasNext" {
         return Ok(Some(RegisterValue::Int(0)));
