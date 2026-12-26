@@ -8,6 +8,7 @@ mod apk;
 mod axml;
 mod dex;
 mod interpreter;
+mod layout;
 mod manifest;
 mod package;
 pub mod protocol;
@@ -23,6 +24,7 @@ pub use activity::{
 pub use apk::{InspectionError, inspect_apk};
 pub use dex::{DexClass, DexCode, DexError, DexFile, DexMethod, DexMethodReference};
 pub use interpreter::{ActivityExecution, InterpreterError, interpret_activity_on_create};
+pub use layout::{LayoutError, inflate_layout};
 pub use package::PackageKind;
 pub use resources::{ResourceError, ResourceTable};
 pub use view::BasicView;

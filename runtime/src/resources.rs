@@ -42,6 +42,13 @@ pub struct ResourceTable {
 }
 
 impl ResourceTable {
+    pub fn empty() -> Self {
+        Self {
+            strings: Vec::new(),
+            values: BTreeMap::new(),
+        }
+    }
+
     pub fn parse(data: &[u8]) -> Result<Self, ResourceError> {
         if data.len() < 12 {
             return Err(ResourceError::TooShort);
