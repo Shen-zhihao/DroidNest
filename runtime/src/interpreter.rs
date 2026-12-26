@@ -10,8 +10,9 @@ const OP_MOVE_16: u8 = 0x03;
 const OP_MOVE_OBJECT: u8 = 0x07;
 const OP_MOVE_OBJECT_FROM16: u8 = 0x08;
 const OP_MOVE_OBJECT_16: u8 = 0x09;
-const OP_MOVE_RESULT_OBJECT: u8 = 0x0a;
+const OP_MOVE_RESULT: u8 = 0x0a;
 const OP_MOVE_RESULT_WIDE: u8 = 0x0b;
+const OP_MOVE_RESULT_OBJECT: u8 = 0x0c;
 const OP_RETURN_VOID: u8 = 0x0e;
 const OP_RETURN: u8 = 0x0f;
 const OP_RETURN_WIDE: u8 = 0x10;
@@ -154,22 +155,31 @@ pub fn interpret_activity_on_create(
             next_activity_class: None,
         });
     };
-    execute_method(dex, code, activity_class_name)
+    let mut call_trace = Vec::new();
+    execute_method(dex, code, activity_class_name, 0, &[], &mut call_trace)
 }
 
 fn execute_method(
     dex: &DexFile,
     code: &DexCode,
     activity_class_name: &str,
+    call_depth: u8,
+    parameter_values: &[RegisterValue],
+    call_trace: &mut Vec<String>,
 ) -> Result<ActivityExecution, InterpreterError> {
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
     let parameter_start = usize::from(code.registers_size.saturating_sub(code.ins_size));
-    if parameter_start < registers.len() {
-        registers[parameter_start] = RegisterValue::Object;
+    if parameter_values.is_empty() {
+        if parameter_start < registers.len() {
+            registers[parameter_start] = RegisterValue::Object;
+        }
+    } else {
+        for (offset, value) in parameter_values.iter().enumerate() {
+            set_register(&mut registers, parameter_start + offset, value.clone())?;
+        }
     }
     let mut pending_result = None;
     let mut root_view = None;
-    let mut call_trace = Vec::new();
     let mut next_activity_class = None;
     let mut program_counter = 0usize;
     let mut executed_instructions = 0u32;
@@ -218,12 +228,12 @@ fn execute_method(
             OP_RETURN_VOID => {
                 return Ok(ActivityExecution {
                     root_view: root_view
-                        .unwrap_or_else(|| diagnostic_view(activity_class_name, &call_trace)),
+                        .unwrap_or_else(|| diagnostic_view(activity_class_name, call_trace)),
                     executed_instructions,
                     next_activity_class,
                 });
             }
-            OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
+            OP_MOVE_RESULT | OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
                 let destination = usize::from((instruction >> 8) as u8);
                 let value = pending_result
                     .take()
@@ -467,7 +477,7 @@ fn execute_method(
             OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
                 return Ok(ActivityExecution {
                     root_view: root_view
-                        .unwrap_or_else(|| diagnostic_view(activity_class_name, &call_trace)),
+                        .unwrap_or_else(|| diagnostic_view(activity_class_name, call_trace)),
                     executed_instructions,
                     next_activity_class,
                 });
@@ -510,6 +520,9 @@ fn execute_method(
                     method_reference.name.as_str(),
                     arguments,
                     BridgeContext {
+                        dex,
+                        call_depth,
+                        call_trace,
                         argument_registers: &argument_registers,
                         registers: &mut registers,
                         root_view: &mut root_view,
@@ -606,6 +619,9 @@ fn decode_invoke_range(
 }
 
 struct BridgeContext<'a> {
+    dex: &'a DexFile,
+    call_depth: u8,
+    call_trace: &'a mut Vec<String>,
     argument_registers: &'a [u16],
     registers: &'a mut [RegisterValue],
     root_view: &'a mut Option<BasicView>,
@@ -620,6 +636,9 @@ fn invoke_bridge(
     bridge: BridgeContext<'_>,
 ) -> Result<Option<RegisterValue>, InterpreterError> {
     let BridgeContext {
+        dex,
+        call_depth,
+        call_trace,
         argument_registers,
         registers,
         root_view,
@@ -820,6 +839,32 @@ fn invoke_bridge(
             "Compose Activity",
             "检测到 Jetpack Compose UI。Compose Runtime 和布局树桥接仍在开发中。",
         ));
+        return Ok(Some(RegisterValue::Object));
+    }
+    if call_depth < 8
+        && let Some(class) = dex.find_class(class_name)
+        && let Some(method) = class.find_method(method_name)
+        && let Some(code) = method.code.as_ref()
+    {
+        let owner_class_name =
+            descriptor_to_class_name(class_name).unwrap_or_else(|| class_name.to_string());
+        let nested = match execute_method(
+            dex,
+            code,
+            &owner_class_name,
+            call_depth + 1,
+            &arguments,
+            call_trace,
+        ) {
+            Ok(nested) => nested,
+            Err(_) => return Ok(Some(RegisterValue::Object)),
+        };
+        if !nested.root_view.is_diagnostic() {
+            *root_view = Some(nested.root_view);
+        }
+        if nested.next_activity_class.is_some() {
+            *next_activity_class = nested.next_activity_class;
+        }
         return Ok(Some(RegisterValue::Object));
     }
     if matches!(

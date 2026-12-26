@@ -37,6 +37,10 @@ pub enum BasicView {
 }
 
 impl BasicView {
+    pub fn is_diagnostic(&self) -> bool {
+        matches!(self, Self::Diagnostic { .. })
+    }
+
     pub fn text(value: impl Into<String>) -> Self {
         Self::Text { text: value.into() }
     }
