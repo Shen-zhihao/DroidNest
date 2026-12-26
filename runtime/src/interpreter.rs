@@ -1183,6 +1183,23 @@ fn invoke_bridge(
     if opcode == OP_INVOKE_SUPER || opcode == OP_INVOKE_SUPER_RANGE {
         return Ok(None);
     }
+    if class_name == "Ljava/lang/StackTraceElement;" && method_name == "getClassName" {
+        return Ok(Some(RegisterValue::String(String::new())));
+    }
+    if class_name == "Ljava/lang/String;" && method_name == "equals" {
+        let equal = matches!(
+            (arguments.first(), arguments.get(1)),
+            (Some(RegisterValue::String(left)), Some(RegisterValue::String(right)))
+                if left == right
+        );
+        return Ok(Some(RegisterValue::Int(i32::from(equal))));
+    }
+    if class_name == "LV1/i;"
+        && return_type == "V"
+        && matches!(method_name, "b" | "c" | "d" | "e" | "g" | "h")
+    {
+        return Ok(None);
+    }
     if class_name == "Ljava/util/Iterator;" && method_name == "hasNext" {
         return Ok(Some(RegisterValue::Int(0)));
     }
