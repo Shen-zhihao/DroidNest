@@ -81,6 +81,10 @@ const MAX_EXECUTION_INSTRUCTIONS: u32 = 100_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterpreterError {
     InvalidRegister,
+    InvalidRegisterAt {
+        index: usize,
+        size: usize,
+    },
     InvalidInstruction,
     InvalidConstant,
     InvalidMethodReference,
@@ -102,6 +106,7 @@ impl InterpreterError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidRegister => "invalid_register",
+            Self::InvalidRegisterAt { .. } => "invalid_register",
             Self::InvalidInstruction => "invalid_instruction",
             Self::InvalidConstant => "invalid_constant",
             Self::InvalidMethodReference => "invalid_method_reference",
@@ -120,6 +125,10 @@ impl fmt::Display for InterpreterError {
             Self::InvalidRegister => {
                 write!(formatter, "DEX instruction refers to an invalid register")
             }
+            Self::InvalidRegisterAt { index, size } => write!(
+                formatter,
+                "DEX instruction refers to register v{index}, but the method has {size} registers"
+            ),
             Self::InvalidInstruction => write!(formatter, "DEX instruction is truncated"),
             Self::InvalidConstant => write!(formatter, "DEX constant is invalid"),
             Self::InvalidMethodReference => write!(formatter, "DEX method reference is invalid"),
@@ -1276,7 +1285,10 @@ fn get_register(
     registers
         .get(index)
         .cloned()
-        .ok_or(InterpreterError::InvalidRegister)
+        .ok_or(InterpreterError::InvalidRegisterAt {
+            index,
+            size: registers.len(),
+        })
 }
 
 fn set_register(
@@ -1284,9 +1296,13 @@ fn set_register(
     index: usize,
     value: RegisterValue,
 ) -> Result<(), InterpreterError> {
-    let register = registers
-        .get_mut(index)
-        .ok_or(InterpreterError::InvalidRegister)?;
+    if index >= registers.len() {
+        return Err(InterpreterError::InvalidRegisterAt {
+            index,
+            size: registers.len(),
+        });
+    }
+    let register = &mut registers[index];
     *register = value;
     Ok(())
 }
@@ -1299,7 +1315,10 @@ fn copy_register(
     let value = registers
         .get(source)
         .cloned()
-        .ok_or(InterpreterError::InvalidRegister)?;
+        .ok_or(InterpreterError::InvalidRegisterAt {
+            index: source,
+            size: registers.len(),
+        })?;
     set_register(registers, destination, value)
 }
 
