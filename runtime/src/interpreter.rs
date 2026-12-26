@@ -802,6 +802,12 @@ fn invoke_bridge(
     }
     if opcode == OP_INVOKE_VIRTUAL || opcode == OP_INVOKE_VIRTUAL_RANGE {
         match method_name {
+            "getWindow" => return Ok(Some(RegisterValue::Object)),
+            "getDecorView" | "findViewById" | "getChildAt" => {
+                return Ok(Some(RegisterValue::View(BasicView::column())));
+            }
+            "isAttachedToWindow" => return Ok(Some(RegisterValue::Int(1))),
+            "getWidth" | "getHeight" => return Ok(Some(RegisterValue::Int(0))),
             "startActivity" => {
                 if let Some(RegisterValue::Intent {
                     target_class: Some(target_class),
