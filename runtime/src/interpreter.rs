@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fmt;
 
 use crate::compose::ComposeBridge;
@@ -57,6 +58,12 @@ const OP_PACKED_SWITCH: u8 = 0x2b;
 const OP_SPARSE_SWITCH: u8 = 0x2c;
 const OP_IF_EQZ: u8 = 0x38;
 const OP_IF_NEZ: u8 = 0x39;
+const OP_IF_EQ: u8 = 0x32;
+const OP_IF_NE: u8 = 0x33;
+const OP_IF_LT: u8 = 0x34;
+const OP_IF_GE: u8 = 0x35;
+const OP_IF_GT: u8 = 0x36;
+const OP_IF_LE: u8 = 0x37;
 const OP_SGET: u8 = 0x60;
 const OP_SGET_WIDE: u8 = 0x61;
 const OP_SGET_OBJECT: u8 = 0x62;
@@ -79,11 +86,24 @@ const VIEW_FACTORY_CLASS: &str = "Lcom/droidnest/runtime/ViewFactory;";
 const MAX_EXECUTION_INSTRUCTIONS: u32 = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionContext {
+    method: String,
+    program_counter: usize,
+    opcode: u8,
+    register_count: usize,
+}
+
+thread_local! {
+    static EXECUTION_CONTEXT: RefCell<Option<ExecutionContext>> = const { RefCell::new(None) };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterpreterError {
     InvalidRegister,
     InvalidRegisterAt {
         index: usize,
         size: usize,
+        context: Option<ExecutionContext>,
     },
     InvalidInstruction,
     InvalidConstant,
@@ -125,7 +145,16 @@ impl fmt::Display for InterpreterError {
             Self::InvalidRegister => {
                 write!(formatter, "DEX instruction refers to an invalid register")
             }
-            Self::InvalidRegisterAt { index, size } => write!(
+            Self::InvalidRegisterAt {
+                index,
+                size,
+                context: Some(context),
+            } => write!(
+                formatter,
+                "DEX instruction refers to register v{index}, but the method has {size} registers in {} at pc {} opcode 0x{:02x}",
+                context.method, context.program_counter, context.opcode
+            ),
+            Self::InvalidRegisterAt { index, size, .. } => write!(
                 formatter,
                 "DEX instruction refers to register v{index}, but the method has {size} registers"
             ),
@@ -256,6 +285,14 @@ fn execute_method(
     while program_counter < code.instructions.len() {
         let instruction = code.instructions[program_counter];
         let opcode = (instruction & 0xff) as u8;
+        EXECUTION_CONTEXT.with(|context| {
+            *context.borrow_mut() = Some(ExecutionContext {
+                method: activity_class_name.to_string(),
+                program_counter,
+                opcode,
+                register_count: usize::from(code.registers_size),
+            });
+        });
         executed_instructions = executed_instructions.saturating_add(1);
         if executed_instructions > MAX_EXECUTION_INSTRUCTIONS {
             return Err(InterpreterError::ExecutionLimit);
@@ -319,8 +356,8 @@ fn execute_method(
                 program_counter += 1;
             }
             OP_CONST_4 => {
-                let destination = usize::from((instruction >> 12) as u8);
-                let literal = ((instruction >> 8) & 0x0f) as i8;
+                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                let literal = ((instruction >> 12) & 0x0f) as i8;
                 let literal = if literal & 0x08 != 0 {
                     literal | !0x0f
                 } else {
@@ -562,6 +599,40 @@ fn execute_method(
                     }
                 };
                 program_counter = branch_target(program_counter, offset, code.instructions.len())?;
+            }
+            OP_IF_EQ | OP_IF_NE | OP_IF_LT | OP_IF_GE | OP_IF_GT | OP_IF_LE => {
+                let left_register = usize::from(((instruction >> 8) & 0x0f) as u8);
+                let right_register = usize::from((instruction >> 12) as u8);
+                let left = get_register(&registers, left_register)?;
+                let right = get_register(&registers, right_register)?;
+                let should_branch = match (left, right) {
+                    (RegisterValue::Int(left), RegisterValue::Int(right)) => match opcode {
+                        OP_IF_EQ => left == right,
+                        OP_IF_NE => left != right,
+                        OP_IF_LT => left < right,
+                        OP_IF_GE => left >= right,
+                        OP_IF_GT => left > right,
+                        OP_IF_LE => left <= right,
+                        _ => false,
+                    },
+                    (left, right) => match opcode {
+                        OP_IF_EQ => left == right,
+                        OP_IF_NE => left != right,
+                        _ => false,
+                    },
+                };
+                let offset = i16::from_le_bytes(
+                    code.instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?
+                        .to_le_bytes(),
+                );
+                if should_branch {
+                    program_counter =
+                        branch_target(program_counter, i32::from(offset), code.instructions.len())?;
+                } else {
+                    program_counter += 2;
+                }
             }
             OP_IF_EQZ | OP_IF_NEZ => {
                 let register = usize::from((instruction >> 8) as u8);
@@ -945,6 +1016,18 @@ fn invoke_bridge(
                     }
                     return Ok(None);
                 }
+                Some(RegisterValue::Instance { class_name })
+                    if is_android_view_class(dex, class_name) =>
+                {
+                    if root_view.is_none() {
+                        *root_view = Some(BasicView::diagnostic_with_operation(
+                            "Compose Runtime",
+                            format!("{} 尚未完成 Compose View 内容提取", class_name),
+                            Some("Activity.setContentView".to_string()),
+                        ));
+                    }
+                    return Ok(None);
+                }
                 Some(RegisterValue::Int(layout_id)) => {
                     if root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
                         return Ok(None);
@@ -1271,6 +1354,23 @@ fn parameter_index_for_word(word_index: usize, parameter_types: &[String]) -> Op
     None
 }
 
+fn is_android_view_class(dex: &DexFile, class_name: &str) -> bool {
+    let mut current = class_name;
+    for _ in 0..16 {
+        if matches!(current, "Landroid/view/View;" | "Landroid/view/ViewGroup;") {
+            return true;
+        }
+        let Some(class) = dex.find_class(current) else {
+            return false;
+        };
+        let Some(superclass) = class.superclass.as_deref() else {
+            return false;
+        };
+        current = superclass;
+    }
+    false
+}
+
 fn descriptor_to_class_name(descriptor: &str) -> Option<String> {
     descriptor
         .strip_prefix('L')
@@ -1288,6 +1388,7 @@ fn get_register(
         .ok_or(InterpreterError::InvalidRegisterAt {
             index,
             size: registers.len(),
+            context: current_execution_context(),
         })
 }
 
@@ -1300,6 +1401,7 @@ fn set_register(
         return Err(InterpreterError::InvalidRegisterAt {
             index,
             size: registers.len(),
+            context: current_execution_context(),
         });
     }
     let register = &mut registers[index];
@@ -1318,8 +1420,13 @@ fn copy_register(
         .ok_or(InterpreterError::InvalidRegisterAt {
             index: source,
             size: registers.len(),
+            context: current_execution_context(),
         })?;
     set_register(registers, destination, value)
+}
+
+fn current_execution_context() -> Option<ExecutionContext> {
+    EXECUTION_CONTEXT.with(|context| context.borrow().clone())
 }
 
 fn read_i32_instruction(instructions: &[u16], index: usize) -> Result<i32, InterpreterError> {
