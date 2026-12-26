@@ -40,6 +40,7 @@ pub struct DexFile {
     pub classes: Vec<DexClass>,
     pub method_count: u32,
     method_references: Vec<DexMethodReference>,
+    field_references: Vec<DexFieldReference>,
     strings: Vec<String>,
     type_descriptors: Vec<String>,
 }
@@ -124,6 +125,7 @@ impl DexFile {
             &strings,
             &type_descriptors,
         )?;
+        let field_ids = read_field_ids(data, field_id_range, &strings, &type_descriptors)?;
         let method_references = method_ids
             .iter()
             .map(|method| {
@@ -150,6 +152,25 @@ impl DexFile {
                 })
             })
             .collect::<Result<Vec<_>, DexError>>()?;
+        let field_references = field_ids
+            .iter()
+            .map(|field| {
+                Ok(DexFieldReference {
+                    declaring_class: type_descriptors
+                        .get(usize::from(field.class_idx))
+                        .cloned()
+                        .ok_or_else(|| DexError::InvalidIndex("field class".to_string()))?,
+                    name: strings
+                        .get(usize_from_u32(field.name_idx)?)
+                        .cloned()
+                        .ok_or_else(|| DexError::InvalidIndex("field name".to_string()))?,
+                    field_type: type_descriptors
+                        .get(usize::from(field.type_idx))
+                        .cloned()
+                        .ok_or_else(|| DexError::InvalidIndex("field type".to_string()))?,
+                })
+            })
+            .collect::<Result<Vec<_>, DexError>>()?;
         let classes = read_classes(
             data,
             class_def_range,
@@ -163,6 +184,7 @@ impl DexFile {
             classes,
             method_count: method_ids.len() as u32,
             method_references,
+            field_references,
             strings,
             type_descriptors,
         })
@@ -177,6 +199,11 @@ impl DexFile {
     pub fn method_reference(&self, method_index: u32) -> Option<&DexMethodReference> {
         self.method_references
             .get(usize::try_from(method_index).ok()?)
+    }
+
+    pub fn field_reference(&self, field_index: u32) -> Option<&DexFieldReference> {
+        self.field_references
+            .get(usize::try_from(field_index).ok()?)
     }
 
     pub fn string_at(&self, string_index: u32) -> Option<&str> {
@@ -198,6 +225,13 @@ pub struct DexMethodReference {
     pub name: String,
     pub return_type: String,
     pub parameter_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DexFieldReference {
+    pub declaring_class: String,
+    pub name: String,
+    pub field_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +269,13 @@ pub struct DexCode {
 struct MethodId {
     class_idx: u16,
     proto_idx: u16,
+    name_idx: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FieldId {
+    class_idx: u16,
+    type_idx: u16,
     name_idx: u32,
 }
 
@@ -362,6 +403,34 @@ fn read_method_ids(
         });
     }
     Ok(methods)
+}
+
+fn read_field_ids(
+    data: &[u8],
+    range: std::ops::Range<usize>,
+    strings: &[String],
+    type_descriptors: &[String],
+) -> Result<Vec<FieldId>, DexError> {
+    let count = range.len() / 8;
+    let mut fields = Vec::with_capacity(count);
+    for index in 0..count {
+        let offset = range.start + index * 8;
+        let class_idx = u16_at(data, offset)?;
+        let type_idx = u16_at(data, offset + 2)?;
+        let name_idx = u32_at(data, offset + 4)?;
+        if usize::from(class_idx) >= type_descriptors.len()
+            || usize::from(type_idx) >= type_descriptors.len()
+            || usize_from_u32(name_idx)? >= strings.len()
+        {
+            return Err(DexError::InvalidIndex("field".to_string()));
+        }
+        fields.push(FieldId {
+            class_idx,
+            type_idx,
+            name_idx,
+        });
+    }
+    Ok(fields)
 }
 
 fn read_classes(

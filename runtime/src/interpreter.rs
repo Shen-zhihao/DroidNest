@@ -1,5 +1,7 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 
 use crate::compose::ComposeBridge;
 use crate::dex::{DexCode, DexFile};
@@ -204,9 +206,14 @@ enum RegisterValue {
     String(String),
     View(BasicView),
     Class(String),
-    Instance { class_name: String },
+    Instance {
+        class_name: String,
+        fields: Rc<RefCell<BTreeMap<String, RegisterValue>>>,
+    },
     List(Vec<RegisterValue>),
-    Intent { target_class: Option<String> },
+    Intent {
+        target_class: Option<String>,
+    },
     Object,
 }
 
@@ -515,9 +522,7 @@ fn execute_method(
                         padding: 0,
                     })
                 } else {
-                    RegisterValue::Instance {
-                        class_name: type_descriptor.to_string(),
-                    }
+                    new_instance(type_descriptor.to_string())
                 };
                 set_register(&mut registers, destination, value)?;
                 program_counter += 2;
@@ -549,15 +554,48 @@ fn execute_method(
             OP_MONITOR_ENTER | OP_MONITOR_EXIT => {
                 program_counter += 1;
             }
-            OP_AGET_START..=OP_APUT_END
-            | OP_IGET_START..=OP_IPUT_END
-            | OP_SPUT_START..=OP_SPUT_END => {
-                if (OP_AGET_START..=OP_AGET_END).contains(&opcode)
-                    || (OP_IGET_START..=OP_IGET_END).contains(&opcode)
-                {
+            OP_IGET_START..=OP_IPUT_END => {
+                let field_index = u32::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let field = dex
+                    .field_reference(field_index)
+                    .ok_or(InterpreterError::InvalidMethodReference)?;
+                let field_key = format!(
+                    "{}->{}:{}",
+                    field.declaring_class, field.name, field.field_type
+                );
+                if (OP_IGET_START..=OP_IGET_END).contains(&opcode) {
                     let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
-                    let value = if opcode == 0x46 || (OP_IGET_START..=OP_IGET_END).contains(&opcode)
-                    {
+                    let object_register = usize::from((instruction >> 12) as u8);
+                    let receiver = get_register(&registers, object_register)?;
+                    let value = match receiver {
+                        RegisterValue::Instance { fields, .. } => fields
+                            .borrow()
+                            .get(&field_key)
+                            .cloned()
+                            .unwrap_or_else(|| default_field_value(&field.field_type)),
+                        _ => default_field_value(&field.field_type),
+                    };
+                    set_register(&mut registers, destination, value)?;
+                } else {
+                    let source_register = usize::from(((instruction >> 8) & 0x0f) as u8);
+                    let object_register = usize::from((instruction >> 12) as u8);
+                    let value = get_register(&registers, source_register)?;
+                    let receiver = get_register(&registers, object_register)?;
+                    if let RegisterValue::Instance { fields, .. } = receiver {
+                        fields.borrow_mut().insert(field_key, value);
+                    }
+                }
+                program_counter += 2;
+            }
+            OP_AGET_START..=OP_APUT_END | OP_SPUT_START..=OP_SPUT_END => {
+                if (OP_AGET_START..=OP_AGET_END).contains(&opcode) {
+                    let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                    let value = if opcode == 0x46 {
                         RegisterValue::Object
                     } else {
                         RegisterValue::Int(0)
@@ -943,9 +981,7 @@ fn invoke_bridge(
                 && let Some(parameter_index) = parameter_index
                 && let Some(class_name) = parameter_types.get(parameter_index)
             {
-                RegisterValue::Instance {
-                    class_name: class_name.clone(),
-                }
+                new_instance(class_name.clone())
             } else {
                 value
             }
@@ -1021,9 +1057,7 @@ fn invoke_bridge(
     {
         match method_name {
             "getWindow" => {
-                return Ok(Some(RegisterValue::Instance {
-                    class_name: "Landroid/view/Window;".to_string(),
-                }));
+                return Ok(Some(new_instance("Landroid/view/Window;".to_string())));
             }
             "getDecorView" | "findViewById" | "getChildAt" => {
                 return Ok(Some(RegisterValue::View(BasicView::column())));
@@ -1047,7 +1081,7 @@ fn invoke_bridge(
                     }
                     return Ok(None);
                 }
-                Some(RegisterValue::Instance { class_name })
+                Some(RegisterValue::Instance { class_name, .. })
                     if is_android_view_class(dex, class_name) =>
                 {
                     if root_view.is_none() {
@@ -1209,7 +1243,7 @@ fn invoke_bridge(
     if (class_name == "Ljava/util/ArrayList;" || class_name == "Ljava/util/List;")
         && let Some(list) = arguments.first().and_then(|value| match value {
             RegisterValue::List(list) => Some(list.clone()),
-            RegisterValue::Instance { class_name } if class_name == "Ljava/util/ArrayList;" => {
+            RegisterValue::Instance { class_name, .. } if class_name == "Ljava/util/ArrayList;" => {
                 Some(Vec::new())
             }
             _ => None,
@@ -1299,7 +1333,7 @@ fn invoke_bridge(
     }
     if method_name == "setContent" {
         if call_depth < 8
-            && let Some(RegisterValue::Instance { class_name }) = arguments.get(1)
+            && let Some(RegisterValue::Instance { class_name, .. }) = arguments.get(1)
             && let Some(class) = dex.find_class(class_name)
         {
             let lambda_method = ["invoke", "invokeSuspend", "m"]
@@ -1308,9 +1342,7 @@ fn invoke_bridge(
             if let Some(lambda_method) = lambda_method
                 && let Some(lambda_code) = lambda_method.code.as_ref()
             {
-                let mut lambda_arguments = vec![RegisterValue::Instance {
-                    class_name: class_name.clone(),
-                }];
+                let mut lambda_arguments = vec![new_instance(class_name.clone())];
                 while lambda_arguments.len() < usize::from(lambda_code.ins_size) {
                     lambda_arguments.push(RegisterValue::Object);
                 }
@@ -1356,7 +1388,7 @@ fn invoke_bridge(
     let dispatch_class_name = if (opcode == OP_INVOKE_VIRTUAL
         || opcode == OP_INVOKE_VIRTUAL_RANGE
         || opcode == OP_INVOKE_INTERFACE)
-        && let Some(RegisterValue::Instance { class_name }) = arguments.first()
+        && let Some(RegisterValue::Instance { class_name, .. }) = arguments.first()
         && dex
             .find_class(class_name)
             .and_then(|class| class.find_method(method_name))
@@ -1438,9 +1470,7 @@ fn invoke_bridge(
         return Ok(match return_type {
             "V" => None,
             return_type if return_type.starts_with('L') || return_type.starts_with('[') => {
-                Some(RegisterValue::Instance {
-                    class_name: return_type.to_string(),
-                })
+                Some(new_instance(return_type.to_string()))
             }
             _ => Some(RegisterValue::Int(0)),
         });
@@ -1466,6 +1496,29 @@ fn parameter_index_for_word(word_index: usize, parameter_types: &[String]) -> Op
         current_word += width;
     }
     None
+}
+
+fn new_instance(class_name: String) -> RegisterValue {
+    RegisterValue::Instance {
+        class_name,
+        fields: Rc::new(RefCell::new(BTreeMap::new())),
+    }
+}
+
+fn default_field_value(field_type: &str) -> RegisterValue {
+    if field_type == "Z"
+        || field_type == "B"
+        || field_type == "C"
+        || field_type == "S"
+        || field_type == "I"
+        || field_type == "J"
+        || field_type == "F"
+        || field_type == "D"
+    {
+        RegisterValue::Int(0)
+    } else {
+        RegisterValue::Object
+    }
 }
 
 fn is_android_view_class(dex: &DexFile, class_name: &str) -> bool {

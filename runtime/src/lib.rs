@@ -25,7 +25,9 @@ pub use activity::{
 };
 pub use apk::{InspectionError, inspect_apk};
 pub use compose::{ComposeBridge, ComposeNodeBuilder};
-pub use dex::{DexClass, DexCode, DexError, DexFile, DexMethod, DexMethodReference};
+pub use dex::{
+    DexClass, DexCode, DexError, DexFieldReference, DexFile, DexMethod, DexMethodReference,
+};
 pub use interpreter::{
     ActivityExecution, InterpreterError, interpret_activity_on_create,
     interpret_activity_on_create_with_resources,
