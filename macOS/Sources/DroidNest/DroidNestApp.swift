@@ -17,9 +17,13 @@ struct DroidNestApp: App {
     }
     .windowResizability(.contentSize)
 
-    Window("Android Activity", id: "android-activity") {
-      ActivityWindowView(model: model)
-        .frame(minWidth: 360, minHeight: 480)
+    WindowGroup("Android Activity", for: UUID.self) { $artifactID in
+      if let artifactID {
+        ActivityWindowView(model: model, artifactID: artifactID)
+          .frame(minWidth: 360, minHeight: 480)
+      } else {
+        ContentUnavailableView("未选择应用", systemImage: "shippingbox")
+      }
     }
     .defaultSize(width: 420, height: 560)
 

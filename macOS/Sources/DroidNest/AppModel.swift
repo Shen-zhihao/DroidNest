@@ -8,21 +8,20 @@ final class AppModel: ObservableObject {
   @Published var selectedArtifactID: ApkArtifact.ID?
   @Published var notice: String?
   @Published private(set) var isImporting = false
-  @Published private(set) var runtimeArtifactID: ApkArtifact.ID?
-  @Published private(set) var runtimeView: RuntimeViewNode?
-  @Published private(set) var runtimeActivityInfo: RuntimeActivityInfo?
+  @Published private(set) var runtimeViews: [ApkArtifact.ID: RuntimeViewNode] = [:]
+  @Published private(set) var runtimeActivityInfos: [ApkArtifact.ID: RuntimeActivityInfo] = [:]
 
   let supportedContentTypes: [UTType] = [
     UTType(filenameExtension: "apk") ?? .data,
   ]
 
   private let importer: ApkImporter
-  private let runtimeSession: RustRuntimeSession
+  private let sessionCoordinator: RuntimeSessionCoordinator
   private let artifactStore: ApkArtifactStore
 
   init(
     importer: ApkImporter? = nil,
-    runtimeSession: RustRuntimeSession? = nil,
+    sessionCoordinator: RuntimeSessionCoordinator? = nil,
     artifactStore: ApkArtifactStore? = nil
   ) {
     let resolvedArtifactStore = artifactStore ?? Self.defaultArtifactStore()
@@ -33,7 +32,7 @@ final class AppModel: ObservableObject {
         inspector: RustRuntimeInspector(),
         importsDirectory: Self.defaultImportsDirectory()
       )
-    self.runtimeSession = runtimeSession ?? RustRuntimeSession()
+    self.sessionCoordinator = sessionCoordinator ?? RuntimeSessionCoordinator()
     do {
       self.artifacts = try resolvedArtifactStore.load().filter {
         FileManager.default.fileExists(atPath: $0.sourcePath)
@@ -74,26 +73,15 @@ final class AppModel: ObservableObject {
 
   func launch(_ artifact: ApkArtifact) {
     if isRuntimeRunning(for: artifact) {
-      runtimeSession.stop()
-      runtimeArtifactID = nil
-      runtimeView = nil
-      runtimeActivityInfo = nil
+      stopRuntime(for: artifact)
       notice = "已停止 \(artifact.displayName) 的运行时进程"
       return
     }
 
-    if runtimeSession.isRunning {
-      runtimeSession.stop()
-      runtimeArtifactID = nil
-      runtimeView = nil
-      runtimeActivityInfo = nil
-    }
-
     do {
-      let sessionInfo = try runtimeSession.start(apkURL: URL(fileURLWithPath: artifact.sourcePath))
-      runtimeArtifactID = artifact.id
-      runtimeView = sessionInfo.rootView
-      runtimeActivityInfo = sessionInfo.activity
+      let sessionInfo = try sessionCoordinator.start(for: artifact)
+      runtimeViews[artifact.id] = sessionInfo.rootView
+      runtimeActivityInfos[artifact.id] = sessionInfo.activity
       let usesDiagnosticView: Bool
       if case .diagnostic = sessionInfo.rootView {
         usesDiagnosticView = true
@@ -104,18 +92,25 @@ final class AppModel: ObservableObject {
         ? "\(artifact.displayName) 的 Activity 已进入 resumed，当前显示兼容性提示。"
         : "\(artifact.displayName) 的 Activity 已进入 resumed，基础 View 已显示。"
     } catch {
-      runtimeArtifactID = nil
-      runtimeView = .diagnostic(
+      runtimeViews[artifact.id] = .diagnostic(
         title: "Activity 暂不可运行",
         detail: error.localizedDescription
       )
-      runtimeActivityInfo = nil
+      runtimeActivityInfos.removeValue(forKey: artifact.id)
       notice = error.localizedDescription
     }
   }
 
   func isRuntimeRunning(for artifact: ApkArtifact) -> Bool {
-    runtimeArtifactID == artifact.id && runtimeSession.isRunning
+    sessionCoordinator.isRunning(for: artifact.id)
+  }
+
+  func runtimeView(for artifactID: ApkArtifact.ID) -> RuntimeViewNode? {
+    runtimeViews[artifactID]
+  }
+
+  func runtimeActivityInfo(for artifactID: ApkArtifact.ID) -> RuntimeActivityInfo? {
+    runtimeActivityInfos[artifactID]
   }
 
   func openArtifact(_ artifact: ApkArtifact) {
@@ -126,12 +121,7 @@ final class AppModel: ObservableObject {
   }
 
   func removeArtifact(_ artifact: ApkArtifact) {
-    if isRuntimeRunning(for: artifact) {
-      runtimeSession.stop()
-      runtimeArtifactID = nil
-      runtimeView = nil
-      runtimeActivityInfo = nil
-    }
+    stopRuntime(for: artifact)
     artifacts.removeAll { $0.id == artifact.id }
     try? FileManager.default.removeItem(atPath: artifact.sourcePath)
     selectedArtifactID = artifacts.first?.id
@@ -141,6 +131,12 @@ final class AppModel: ObservableObject {
     } catch {
       notice = "已移除 (artifact.displayName)，安装记录暂未保存"
     }
+  }
+
+  private func stopRuntime(for artifact: ApkArtifact) {
+    sessionCoordinator.stop(for: artifact.id)
+    runtimeViews.removeValue(forKey: artifact.id)
+    runtimeActivityInfos.removeValue(forKey: artifact.id)
   }
 
   private func startImport(_ urls: [URL]) {

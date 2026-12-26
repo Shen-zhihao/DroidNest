@@ -44,8 +44,8 @@ struct ContentView: View {
           isRuntimeRunning: model.isRuntimeRunning(for: artifact),
           onLaunch: {
             model.launch(artifact)
-            if model.runtimeView != nil {
-              openWindow(id: "android-activity")
+            if model.runtimeView(for: artifact.id) != nil {
+              openWindow(value: artifact.id)
             } else {
               dismissWindow(id: "android-activity")
             }

@@ -12,8 +12,8 @@ struct MenuBarContentView: View {
       ForEach(model.artifacts) { artifact in
         Button {
           model.openArtifact(artifact)
-          if model.runtimeView != nil {
-            openWindow(id: "android-activity")
+          if model.runtimeView(for: artifact.id) != nil {
+            openWindow(value: artifact.id)
           }
         } label: {
           HStack {

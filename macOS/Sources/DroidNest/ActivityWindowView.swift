@@ -3,10 +3,11 @@ import SwiftUI
 
 struct ActivityWindowView: View {
   @ObservedObject var model: AppModel
+  let artifactID: ApkArtifact.ID
 
   var body: some View {
     Group {
-      if let runtimeView = model.runtimeView {
+      if let runtimeView = model.runtimeView(for: artifactID) {
         RuntimeViewRenderer(node: runtimeView)
       } else {
         ContentUnavailableView(
@@ -20,7 +21,7 @@ struct ActivityWindowView: View {
     .background(Color(nsColor: .windowBackgroundColor))
     .toolbar {
       ToolbarItem(placement: .principal) {
-        if let activity = model.runtimeActivityInfo {
+        if let activity = model.runtimeActivityInfo(for: artifactID) {
           Text(activity.className)
             .font(.callout.monospaced())
             .foregroundStyle(.secondary)
