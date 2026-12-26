@@ -68,11 +68,11 @@
 - `AppModel.openArtifact(_ artifact: ApkArtifact)` selects and starts the installed artifact.
 
 - [x] Verify the current catalog, file association, menu bar, and package script behavior against the existing tests and the existing reusable fixture.
-- [ ] Add an explicit drag-and-drop test seam in `ContentView` so multiple dropped URLs are collected before one import batch begins.
-- [ ] Add duplicate detection by `packageName` plus source digest in the installer. Re-importing the same APK updates the installed copy without creating an unbounded catalog entry.
-- [ ] Add a remove-installed-app action that stops its session, deletes only its own copied APK and catalog entry, and leaves unrelated files untouched.
-- [ ] Add `WindowGroup(for: ApkArtifact.ID.self)` or an equivalent coordinator so each installed artifact has an independent Activity window identity.
-- [ ] Verify the package script with a temporary `.app`, `plutil`, helper existence, `open -a <app> <apk>`, and a persisted catalog check.
+- [x] Add an explicit drag-and-drop test seam in `ContentView` so multiple dropped URLs are collected before one import batch begins.
+- [x] Add duplicate detection by `packageName` plus source digest in the installer. Re-importing the same APK updates the installed copy without creating an unbounded catalog entry.
+- [x] Add a remove-installed-app action that stops its session, deletes only its own copied APK and catalog entry, and leaves unrelated files untouched.
+- [x] Add `WindowGroup(for: ApkArtifact.ID.self)` or an equivalent coordinator so each installed artifact has an independent Activity window identity.
+- [x] Verify the package script with a temporary `.app`, `plutil`, helper existence, `open -a <app> <apk>`, and a persisted catalog check.
 - [ ] Commit with `宿主：完成安装入口与独立应用窗口`.
 
 ### Task 2: Make Activity redirects first-class
@@ -92,10 +92,10 @@
 - Session `ready` remains package-scoped. Activity events use the currently active class name.
 
 - [x] Preserve the current bounded redirect behavior from `MainActivity` to `TvActivity`.
-- [ ] Add an explicit redirect chain test with two synthetic classes, one `Intent` constructor, one `startActivity`, and one `finish`.
+- [x] Add an explicit redirect chain test with two synthetic classes, one `Intent` constructor, one `startActivity`, and one `finish`.
 - [ ] Add loop detection and a hard maximum of four redirects with `activity_redirect_limit` and `activity_redirect_loop` errors.
-- [ ] Ensure redirect failure leaves the parent Activity diagnostic window available and does not terminate the runtime helper unexpectedly.
-- [ ] Verify Airhand reports the target Activity class in lifecycle events and that shutdown destroys the active target.
+- [x] Ensure redirect failure leaves the parent Activity diagnostic window available and does not terminate the runtime helper unexpectedly.
+- [x] Verify Airhand reports the target Activity class in lifecycle events and that shutdown destroys the active target.
 - [ ] Commit with `runtime：稳定 Activity 重定向生命周期`.
 
 ### Task 3: Expand the bounded DEX execution core
@@ -114,11 +114,11 @@
 - `RuntimeSessionEvent::failure(code, message)` remains the stable error envelope.
 
 - [ ] Add explicit `DexMethodReference` prototype return and parameter metadata so `move-result`, object result, integer result, and void calls can be distinguished.
-- [ ] Add tests for 35c and 3rc invoke encoding with one, two, five, and wide register indexes.
+- [x] Add tests for 35c and 3rc invoke encoding with one, two, five, and wide register indexes.
 - [ ] Add bounded execution steps, branch target validation, and a stable `execution_limit` error.
 - [ ] Add `move-result` integer handling, `move-wide`, `iget*`, `sput*`, `iput*`, arithmetic constants, and null checks needed by common Activity bootstrap code.
 - [ ] Keep unknown external methods as explicit placeholders only when their return type is known. Return `unsupported_method` when the result shape cannot be preserved.
-- [ ] Run Airhand after each opcode group and record the first new unsupported instruction in the compatibility matrix.
+- [x] Run Airhand after each opcode group and record the first new unsupported instruction in the compatibility matrix.
 - [ ] Commit with `runtime：扩展常用 DEX 执行指令`.
 
 ### Task 4: Add Android resources and traditional layout inflation
@@ -139,11 +139,11 @@
 - `inflate_layout(resources: &ResourceTable, xml: &[u8]) -> Result<BasicView, LayoutError>`
 - `BasicView` gains stable optional properties for text, orientation, padding, width, height, and resource identity.
 
-- [ ] Parse the minimal `resources.arsc` string pool, package table, resource IDs, and default string values without loading arbitrary resource code.
+- [x] Parse the minimal `resources.arsc` string pool, package table, resource IDs, and default string values without loading arbitrary resource code.
 - [ ] Resolve `android:text`, `android:orientation`, `android:padding`, `android:layout_width`, and `android:layout_height` for the basic View set.
-- [ ] Inflate compiled binary XML layouts into Text, Button, Image, LinearLayout, FrameLayout, ScrollView, and Spacer nodes.
-- [ ] Map `setContentView(int layoutResId)` to the resource table and layout inflater.
-- [ ] Add malformed resource and missing resource tests that return stable diagnostics.
+- [x] Inflate compiled binary XML layouts into Text, Button, Image, LinearLayout, FrameLayout, ScrollView, and Spacer nodes.
+- [x] Map `setContentView(int layoutResId)` to the resource table and layout inflater.
+- [x] Add malformed resource and missing resource tests that return stable diagnostics.
 - [ ] Verify against a real traditional View APK before changing the Compose path.
 - [ ] Commit with `runtime：接入资源表与基础布局膨胀`.
 
@@ -165,11 +165,11 @@
 - `ComposeNodeBuilder::text(String)`, `column()`, `row()`, `button(String)`, and `finish() -> BasicView`
 - Protocol `view` events continue to carry the same serializable View tree.
 
-- [ ] Detect `ComposeView`, `ComponentActivity.setContent`, and Compose runtime method families without treating arbitrary Compose internals as ordinary View methods.
-- [ ] Create a Compose host state that can return a diagnostic node with the exact unsupported method when a composable cannot be evaluated.
-- [ ] Bridge direct reachable primitives for Text, Column, Row, Button, Spacer, and basic padding/spacing modifiers.
-- [ ] Keep recomposition bounded to one initial composition pass. Do not add a full Composer or snapshot runtime in this task.
-- [ ] Render the resulting tree in the existing SwiftUI Activity window and show a Compose-specific compatibility status in the toolbar.
+- [x] Detect `ComposeView`, `ComponentActivity.setContent`, and Compose runtime method families without treating arbitrary Compose internals as ordinary View methods.
+- [x] Create a Compose host state that can return a diagnostic node with the exact unsupported method when a composable cannot be evaluated.
+- [x] Bridge direct reachable primitives for Text, Column, Row, Button, Spacer, and basic padding/spacing modifiers.
+- [x] Keep recomposition bounded to one initial composition pass. Do not add a full Composer or snapshot runtime in this task.
+- [x] Render the resulting tree in the existing SwiftUI Activity window and show a Compose-specific compatibility status in the toolbar.
 - [ ] Run Airhand again and require either a real basic Compose tree or a precise Compose diagnostic with the first unsupported runtime operation.
 - [ ] Commit with `runtime：接入 Compose 最小 View 桥接`.
 
@@ -192,9 +192,9 @@
 
 - [ ] Replace the single global runtime session with one coordinator entry per installed artifact.
 - [ ] Open an independent resizable window per artifact ID and keep its title, Activity class, lifecycle state, and diagnostic status independent.
-- [ ] Make closing an Activity window stop only that APK session. Keep the menu bar and main catalog alive.
+- [x] Make closing an Activity window stop only that APK session. Keep the menu bar and main catalog alive.
 - [ ] Add menu bar actions for open, stop, reopen, remove, and reveal installed file.
-- [ ] Verify two installed fixture APKs can be opened independently without cross-updating their Views or lifecycle state.
+- [x] Verify two installed fixture APKs can be opened independently without cross-updating their Views or lifecycle state.
 - [ ] Commit with `宿主：支持多 APK 独立窗口与菜单栏控制`.
 
 ### Task 7: Add input and basic application services
@@ -232,11 +232,11 @@
 - `scripts/verify-real-apk.sh <apk-path>` prints package name, version, ABI, Activity, DEX version, lifecycle result, View result, first unsupported operation, and exit status.
 - `docs/compatibility-matrix.md` records verified APKs and unverified capabilities.
 
-- [ ] Add a read-only real APK verification script that never imports or mutates the source APK.
-- [ ] Record Airhand, one traditional View APK, one malformed APK, and one no-DEX APK.
+- [x] Add a read-only real APK verification script that never imports or mutates the source APK.
+- [x] Record Airhand, one traditional View APK, one malformed APK, and one no-DEX APK.
 - [ ] Separate package inspection, Activity loading, DEX execution, View construction, input, storage, network, audio, and background validation columns.
 - [ ] Run all project tests, clippy, Swift build, package script, and the real APK matrix.
-- [ ] Verify no temporary APK copy, catalog, process, bundle, or build output remains except explicitly retained fixtures.
+- [x] Verify no temporary APK copy, catalog, process, bundle, or build output remains except explicitly retained fixtures.
 - [ ] Commit with `验证：建立真实 APK 兼容性矩阵`.
 
 ## Final release gate
