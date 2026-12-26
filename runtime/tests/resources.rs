@@ -1,0 +1,24 @@
+use std::fs::File;
+use std::io::Read;
+
+use droidnest_runtime::ResourceTable;
+use zip::ZipArchive;
+
+#[test]
+fn parses_real_airhand_resource_table() {
+    let path = "/Users/shenzhihao/project/work/like-desk/src/airhand/android/app/build/outputs/apk/release/Airhand-1.0.3-release.apk";
+    let file = File::open(path).expect("open Airhand APK");
+    let mut archive = ZipArchive::new(file).expect("open APK zip");
+    let mut entry = archive.by_name("resources.arsc").expect("resources.arsc");
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).expect("read resources.arsc");
+
+    let table = ResourceTable::parse(&bytes).expect("parse resources.arsc");
+
+    assert!(table.string_count() > 0);
+}
+
+#[test]
+fn rejects_truncated_resource_table() {
+    assert!(ResourceTable::parse(&[0x02, 0x00, 0x0c, 0x00]).is_err());
+}

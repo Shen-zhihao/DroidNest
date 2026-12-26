@@ -11,6 +11,7 @@ mod interpreter;
 mod manifest;
 mod package;
 pub mod protocol;
+mod resources;
 mod view;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ pub use apk::{InspectionError, inspect_apk};
 pub use dex::{DexClass, DexCode, DexError, DexFile, DexMethod, DexMethodReference};
 pub use interpreter::{ActivityExecution, InterpreterError, interpret_activity_on_create};
 pub use package::PackageKind;
+pub use resources::{ResourceError, ResourceTable};
 pub use view::BasicView;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
