@@ -159,6 +159,7 @@ enum RegisterValue {
     String(String),
     View(BasicView),
     Class(String),
+    Instance { class_name: String },
     Intent { target_class: Option<String> },
     Object,
 }
@@ -448,7 +449,9 @@ fn execute_method(
                         padding: 0,
                     })
                 } else {
-                    RegisterValue::Object
+                    RegisterValue::Instance {
+                        class_name: type_descriptor.to_string(),
+                    }
                 };
                 set_register(&mut registers, destination, value)?;
                 program_counter += 2;
@@ -622,6 +625,7 @@ fn execute_method(
                         registers: &mut registers,
                         root_view: &mut root_view,
                         next_activity_class: &mut next_activity_class,
+                        parameter_types: &method_reference.parameter_types,
                     },
                 )?;
                 program_counter += 3;
@@ -723,6 +727,7 @@ struct BridgeContext<'a> {
     registers: &'a mut [RegisterValue],
     root_view: &'a mut Option<BasicView>,
     next_activity_class: &'a mut Option<String>,
+    parameter_types: &'a [String],
 }
 
 fn invoke_bridge(
@@ -742,7 +747,31 @@ fn invoke_bridge(
         registers,
         root_view,
         next_activity_class,
+        parameter_types,
     } = bridge;
+    let arguments = arguments
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let parameter_index = if matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE) {
+                Some(index)
+            } else if index > 0 {
+                Some(index - 1)
+            } else {
+                None
+            };
+            if matches!(value, RegisterValue::Object)
+                && let Some(parameter_index) = parameter_index
+                && let Some(class_name) = parameter_types.get(parameter_index)
+            {
+                RegisterValue::Instance {
+                    class_name: class_name.clone(),
+                }
+            } else {
+                value
+            }
+        })
+        .collect::<Vec<_>>();
     if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
         && class_name == VIEW_FACTORY_CLASS
         && method_name == "text"
@@ -809,7 +838,11 @@ fn invoke_bridge(
     }
     if opcode == OP_INVOKE_VIRTUAL || opcode == OP_INVOKE_VIRTUAL_RANGE {
         match method_name {
-            "getWindow" => return Ok(Some(RegisterValue::Object)),
+            "getWindow" => {
+                return Ok(Some(RegisterValue::Instance {
+                    class_name: "Landroid/view/Window;".to_string(),
+                }));
+            }
             "getDecorView" | "findViewById" | "getChildAt" => {
                 return Ok(Some(RegisterValue::View(BasicView::column())));
             }
@@ -962,6 +995,50 @@ fn invoke_bridge(
         return Ok(Some(RegisterValue::Object));
     }
     if method_name == "setContent" {
+        if call_depth < 8
+            && let Some(RegisterValue::Instance { class_name }) = arguments.get(1)
+            && let Some(class) = dex.find_class(class_name)
+        {
+            let lambda_method = ["invoke", "invokeSuspend"]
+                .iter()
+                .find_map(|name| class.find_method(name));
+            if let Some(lambda_method) = lambda_method
+                && let Some(lambda_code) = lambda_method.code.as_ref()
+            {
+                let mut lambda_arguments = vec![RegisterValue::Instance {
+                    class_name: class_name.clone(),
+                }];
+                while lambda_arguments.len() < usize::from(lambda_code.ins_size) {
+                    lambda_arguments.push(RegisterValue::Object);
+                }
+                let owner_class_name =
+                    descriptor_to_class_name(class_name).unwrap_or_else(|| class_name.to_string());
+                match execute_method(
+                    dex,
+                    lambda_code,
+                    &owner_class_name,
+                    call_depth + 1,
+                    &lambda_arguments,
+                    resources,
+                    call_trace,
+                ) {
+                    Ok(execution) => {
+                        if root_view.is_none() || !execution.root_view.is_diagnostic() {
+                            *root_view = Some(execution.root_view);
+                        }
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        *root_view = Some(BasicView::diagnostic_with_operation(
+                            "Compose Runtime",
+                            format!("{}->setContent 执行失败：{error}", class_name),
+                            Some(format!("{}->setContent", class_name)),
+                        ));
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         *root_view = Some(ComposeBridge::diagnostic_for(format!(
             "{}->{}",
             class_name, method_name
@@ -1020,7 +1097,9 @@ fn invoke_bridge(
         return Ok(match return_type {
             "V" => None,
             return_type if return_type.starts_with('L') || return_type.starts_with('[') => {
-                Some(RegisterValue::Object)
+                Some(RegisterValue::Instance {
+                    class_name: return_type.to_string(),
+                })
             }
             _ => Some(RegisterValue::Int(0)),
         });

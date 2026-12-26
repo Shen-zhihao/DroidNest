@@ -144,7 +144,8 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - Modify: `docs/roadmap.md`
 - Test: real APK runs for Airhand and the strongest locally available traditional View APK.
 
-- [ ] Run Rust/Swift full suites, clippy, builds, packaging and Launch Services file-open verification.
+- [x] Run Rust/Swift full suites, clippy, builds and temporary app-bundle packaging checks.
+- [ ] Verify Launch Services file-open behavior in a real Finder/Dock session.
 - [x] Record package, version, ABI, target Activity, lifecycle, View tree, first unsupported operation and cleanup for Airhand.
 - [x] Make the script fail on error events, separate diagnostic View from rendered View, and expose `firstUnsupportedOperation` in its JSON result.
 - [x] Verify no temporary test resource remains except explicitly retained fixture files.
@@ -157,4 +158,4 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [ ] At least one traditional APK renders a real basic View tree.
 - [ ] Airhand reaches a Compose bridge result with either basic controls or a precise first blocker.
 - [x] Input and clipboard transport behavior is scoped per session.
-- [ ] Compatibility matrix and release package are current.
+- [x] Compatibility matrix and release package checks are current.

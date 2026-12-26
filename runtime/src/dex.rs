@@ -143,9 +143,9 @@ impl DexFile {
                         })
                         .cloned()
                         .ok_or_else(|| DexError::InvalidIndex("method return type".to_string()))?,
-                    parameter_count: proto_ids
+                    parameter_types: proto_ids
                         .get(usize::from(method.proto_idx))
-                        .map(|proto| proto.parameter_count)
+                        .map(|proto| proto.parameter_types.clone())
                         .ok_or_else(|| DexError::InvalidIndex("method prototype".to_string()))?,
                 })
             })
@@ -197,7 +197,7 @@ pub struct DexMethodReference {
     pub declaring_class: String,
     pub name: String,
     pub return_type: String,
-    pub parameter_count: u32,
+    pub parameter_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,10 +238,10 @@ struct MethodId {
     name_idx: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ProtoId {
     return_type_idx: u32,
-    parameter_count: u32,
+    parameter_types: Vec<String>,
 }
 
 fn validate_magic(data: &[u8]) -> Result<(), DexError> {
@@ -305,8 +305,8 @@ fn read_proto_ids(
             return Err(DexError::InvalidIndex("prototype".to_string()));
         }
         let parameters_off = u32_at(data, offset + 8)?;
-        let parameter_count = if parameters_off == 0 {
-            0
+        let parameter_types = if parameters_off == 0 {
+            Vec::new()
         } else {
             let parameter_count = u32_at(data, usize_from_u32(parameters_off)?)?;
             let parameters_range = checked_range(
@@ -315,15 +315,21 @@ fn read_proto_ids(
                     .checked_add(4)
                     .ok_or(DexError::InvalidIndex("prototype parameters".to_string()))?,
                 parameter_count,
-                4,
+                2,
                 "prototype parameters",
             )?;
-            let _ = parameters_range;
-            parameter_count
+            let mut parameter_types = Vec::with_capacity(usize_from_u32(parameter_count)?);
+            for offset in (parameters_range.start..parameters_range.end).step_by(2) {
+                let type_index = usize::from(u16_at(data, offset)?);
+                parameter_types.push(type_descriptors.get(type_index).cloned().ok_or_else(
+                    || DexError::InvalidIndex("prototype parameter type".to_string()),
+                )?);
+            }
+            parameter_types
         };
         prototypes.push(ProtoId {
             return_type_idx: return_type_index,
-            parameter_count,
+            parameter_types,
         });
     }
     Ok(prototypes)
