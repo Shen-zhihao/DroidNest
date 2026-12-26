@@ -103,11 +103,11 @@
 
 Compose preflight must use the Airhand call trace and record the first blocking method. The bridge may produce a basic tree only when the reachable primitive path is verified. A diagnostic result is the accepted outcome for an unreachable or unsupported Composer path.
 
-- [ ] Trace Compose method families and preserve the first unsupported method in diagnostic data.
+- [x] Trace Compose method families and preserve the first unsupported method in diagnostic data.
 - [ ] Recognize `ComposeView`, `setContent`, basic Text/Column/Row/Button/Spacer calls and simple padding/spacing values.
 - [ ] Convert direct reachable Compose primitives into the existing View tree.
 - [ ] Keep one initial composition pass with no general Composer snapshot/recomposition engine.
-- [ ] Verify Airhand either emits a basic Compose tree or a precise diagnostic containing the blocking method.
+- [x] Verify Airhand emits a precise diagnostic containing the blocking method.
 - [ ] Commit with `runtime：接入 Compose 基础控件桥接`.
 
 ### Stage 4: Basic input and per-window services
