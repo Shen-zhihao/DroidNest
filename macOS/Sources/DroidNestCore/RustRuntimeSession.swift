@@ -84,6 +84,48 @@ public struct RuntimeActivityInfo: Codable, Equatable, Sendable {
   }
 }
 
+public enum RuntimeLayoutDimension: Codable, Equatable, Sendable {
+  case wrapContent
+  case matchParent
+  case dp(UInt32)
+
+  private enum CodingKeys: String, CodingKey {
+    case kind
+    case value
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    switch try container.decode(String.self, forKey: .kind) {
+    case "wrapContent":
+      self = .wrapContent
+    case "matchParent":
+      self = .matchParent
+    case "dp":
+      self = .dp(try container.decode(UInt32.self, forKey: .value))
+    default:
+      throw DecodingError.dataCorruptedError(
+        forKey: .kind,
+        in: container,
+        debugDescription: "unsupported layout dimension"
+      )
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .wrapContent:
+      try container.encode("wrapContent", forKey: .kind)
+    case .matchParent:
+      try container.encode("matchParent", forKey: .kind)
+    case .dp(let value):
+      try container.encode("dp", forKey: .kind)
+      try container.encode(value, forKey: .value)
+    }
+  }
+}
+
 public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   case text(String)
   case diagnostic(title: String, detail: String, firstUnsupportedOperation: String?)
@@ -93,6 +135,12 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   case row(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
   case scroll(child: RuntimeViewNode, padding: UInt32)
   case spacer(width: UInt32, height: UInt32)
+  case layout(
+    child: RuntimeViewNode,
+    width: RuntimeLayoutDimension,
+    height: RuntimeLayoutDimension,
+    padding: UInt32
+  )
 
   private enum CodingKeys: String, CodingKey {
     case type
@@ -107,6 +155,13 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     case child
     case width
     case height
+    case params
+  }
+
+  private enum LayoutParamsCodingKeys: String, CodingKey {
+    case width
+    case height
+    case padding
   }
 
   public init(from decoder: Decoder) throws {
@@ -148,6 +203,14 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
       self = .spacer(
         width: try container.decodeIfPresent(UInt32.self, forKey: .width) ?? 0,
         height: try container.decodeIfPresent(UInt32.self, forKey: .height) ?? 0
+      )
+    case "layout":
+      let params = try container.nestedContainer(keyedBy: LayoutParamsCodingKeys.self, forKey: .params)
+      self = .layout(
+        child: try container.decode(RuntimeViewNode.self, forKey: .child),
+        width: try params.decode(RuntimeLayoutDimension.self, forKey: .width),
+        height: try params.decode(RuntimeLayoutDimension.self, forKey: .height),
+        padding: try params.decodeIfPresent(UInt32.self, forKey: .padding) ?? 0
       )
     default:
       throw DecodingError.dataCorruptedError(
@@ -196,6 +259,13 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
       try container.encode("spacer", forKey: .type)
       try container.encode(width, forKey: .width)
       try container.encode(height, forKey: .height)
+    case .layout(let child, let width, let height, let padding):
+      try container.encode("layout", forKey: .type)
+      try container.encode(child, forKey: .child)
+      var params = container.nestedContainer(keyedBy: LayoutParamsCodingKeys.self, forKey: .params)
+      try params.encode(width, forKey: .width)
+      try params.encode(height, forKey: .height)
+      try params.encode(padding, forKey: .padding)
     }
   }
 }

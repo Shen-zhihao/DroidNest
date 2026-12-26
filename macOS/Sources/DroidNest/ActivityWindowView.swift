@@ -230,6 +230,24 @@ private struct RuntimeViewRenderer: View {
     case .spacer(let width, let height):
       Spacer()
         .frame(width: width == 0 ? nil : CGFloat(width), height: height == 0 ? nil : CGFloat(height))
+    case .layout(let child, let width, let height, let padding):
+      RuntimeViewRenderer(node: child, onInput: onInput)
+        .frame(width: width == .dp(0) ? nil : width.dpValue)
+        .frame(height: height == .dp(0) ? nil : height.dpValue)
+        .frame(
+          maxWidth: width == .matchParent ? .infinity : nil,
+          maxHeight: height == .matchParent ? .infinity : nil
+        )
+        .padding(CGFloat(padding))
     }
+  }
+}
+
+private extension RuntimeLayoutDimension {
+  var dpValue: CGFloat? {
+    if case .dp(let value) = self {
+      return CGFloat(value)
+    }
+    return nil
   }
 }

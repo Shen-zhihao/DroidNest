@@ -77,10 +77,10 @@
 - `inflate_layout(resources: &ResourceTable, xml: &[u8]) -> Result<BasicView, LayoutError>`
 - `interpret_activity_on_create_with_resources(...)`
 
-- [ ] Resolve `layout_width`, `layout_height`, `padding`, `orientation`, text references and image references.
-- [ ] Add a `LayoutParams` model with `wrapContent`, `matchParent`, and bounded dp values, then render those values in SwiftUI.
-- [ ] Route `Activity.setContentView(int)` through the loaded resource layout bytes.
-- [ ] Preserve clear errors for missing layout IDs, malformed XML and unsupported View names.
+- [x] Resolve `layout_width`, `layout_height`, `padding`, `orientation`, text references and image references.
+- [x] Add a `LayoutParams` model with `wrapContent`, `matchParent`, and bounded dp values, then render those values in SwiftUI.
+- [x] Route `Activity.setContentView(int)` through the loaded resource layout bytes.
+- [x] Preserve clear errors for missing layout IDs, malformed XML and unsupported View names.
 - [ ] Add a synthetic APK with a compiled layout and validate its JSON View tree.
 - [ ] Validate one real traditional View APK when a reproducible local fixture is available. Otherwise record the environment prerequisite and keep synthetic coverage separate.
 - [ ] Commit with `runtime：完成资源驱动的传统 View 渲染`.

@@ -34,7 +34,7 @@ pub use layout::{LayoutError, inflate_layout};
 pub use package::PackageKind;
 pub use resources::{ResourceError, ResourceTable, RuntimeResources};
 pub use services::{RuntimeServiceState, StorageError};
-pub use view::BasicView;
+pub use view::{BasicView, LayoutDimension, LayoutParams};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

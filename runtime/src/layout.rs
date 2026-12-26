@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::axml::{AttributeValue, XmlElement, parse_elements};
 use crate::resources::ResourceTable;
-use crate::view::BasicView;
+use crate::view::{BasicView, LayoutDimension, LayoutParams};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutError {
@@ -110,7 +110,66 @@ fn inflate_element(
         },
         name => return Err(LayoutError::UnknownView(name.to_string())),
     };
+    if let Some(params) = layout_params(element) {
+        return Ok((view.with_layout(params), next_index));
+    }
     Ok((view, next_index))
+}
+
+fn layout_params(element: &XmlElement) -> Option<LayoutParams> {
+    let width = dimension_attribute(element, "layout_width", 0x0101_00f4);
+    let height = dimension_attribute(element, "layout_height", 0x0101_00f5);
+    let padding = padding_attribute(element);
+    if width.is_none() && height.is_none() && padding == 0 {
+        return None;
+    }
+    if element.name == "LinearLayout" && width.is_none() && height.is_none() {
+        return None;
+    }
+    Some(LayoutParams {
+        width: width.unwrap_or(LayoutDimension::WrapContent),
+        height: height.unwrap_or(LayoutDimension::WrapContent),
+        padding: if matches!(
+            element.name.as_str(),
+            "LinearLayout" | "FrameLayout" | "ViewGroup" | "ScrollView" | "HorizontalScrollView"
+        ) {
+            0
+        } else {
+            padding
+        },
+    })
+}
+
+fn dimension_attribute(
+    element: &XmlElement,
+    name: &str,
+    resource_id: u32,
+) -> Option<LayoutDimension> {
+    let attribute = element.attributes.iter().find(|attribute| {
+        attribute.name.as_deref() == Some(name) || attribute.resource_id == Some(resource_id)
+    })?;
+    match &attribute.value {
+        AttributeValue::String(value) => match value.as_str() {
+            "match_parent" | "fill_parent" => Some(LayoutDimension::MatchParent),
+            "wrap_content" => Some(LayoutDimension::WrapContent),
+            value => value
+                .strip_suffix("dp")
+                .or_else(|| value.strip_suffix("px"))
+                .and_then(|value| value.parse::<u32>().ok())
+                .map(|value| LayoutDimension::Dp {
+                    value: value.min(4096),
+                }),
+        },
+        AttributeValue::Integer(value) => match *value {
+            -1 => Some(LayoutDimension::MatchParent),
+            -2 => Some(LayoutDimension::WrapContent),
+            value if value >= 0 => Some(LayoutDimension::Dp {
+                value: (value as u32).min(4096),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn text_attribute(element: &XmlElement, resources: &ResourceTable) -> Option<String> {
@@ -135,7 +194,7 @@ fn padding_attribute(element: &XmlElement) -> u32 {
                 || attribute.resource_id == Some(0x0101_000d)
         })
         .and_then(|attribute| match attribute.value {
-            AttributeValue::Integer(value) if value >= 0 => Some(value as u32),
+            AttributeValue::Integer(value) if value >= 0 => Some((value as u32).min(4096)),
             _ => None,
         })
         .unwrap_or(0)

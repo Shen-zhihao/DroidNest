@@ -1,6 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LayoutDimension {
+    WrapContent,
+    MatchParent,
+    Dp { value: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutParams {
+    pub width: LayoutDimension,
+    pub height: LayoutDimension,
+    pub padding: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BasicView {
     Text {
@@ -39,6 +55,10 @@ pub enum BasicView {
     Spacer {
         width: u32,
         height: u32,
+    },
+    Layout {
+        child: Box<BasicView>,
+        params: LayoutParams,
     },
 }
 
@@ -83,6 +103,13 @@ impl BasicView {
         }
     }
 
+    pub fn with_layout(self, params: LayoutParams) -> Self {
+        Self::Layout {
+            child: Box::new(self),
+            params,
+        }
+    }
+
     pub fn append_child(&mut self, child: BasicView) -> bool {
         match self {
             Self::Column { children, .. } | Self::Row { children, .. } => {
@@ -93,6 +120,7 @@ impl BasicView {
                 **current = child;
                 true
             }
+            Self::Layout { child: current, .. } => current.append_child(child),
             _ => false,
         }
     }
