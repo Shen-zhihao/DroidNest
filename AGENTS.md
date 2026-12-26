@@ -41,6 +41,7 @@ The current DEX interpreter supports a bounded subset of register moves, constan
 
 - Unit tests and builds do not prove compatibility with arbitrary APKs.
 - Real APK checks must record the APK path, package name, version, ABI, launch Activity, first unsupported instruction, and whether rendering was reached.
+- Use `./scripts/verify-real-apk.sh <apk-path>` for the standardized read-only APK session check and update `docs/compatibility-matrix.md` with the observed result.
 - APKs are executable content. Use read-only inspection where possible and do not commit APKs or generated build output.
 - Preserve third-party license notices. DroidNest uses the custom MITNC-1.0 license in `LICENSE`.
 

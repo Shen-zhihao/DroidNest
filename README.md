@@ -86,6 +86,8 @@ APK files are executable content. DroidNest will use a separate macOS container 
 
 See [SECURITY.md](SECURITY.md) for reporting security issues.
 
+See [docs/compatibility-matrix.md](docs/compatibility-matrix.md) for real APK validation boundaries and [scripts/verify-real-apk.sh](scripts/verify-real-apk.sh) for repeatable checks.
+
 ## License
 
 DroidNest is released under the custom **MIT + NO CLAUDE License (MITNC-1.0)** in [LICENSE](LICENSE). The license grants MIT-style permissions to ordinary users and excludes Anthropic, Claude, Claude Code, and the other Excluded Parties defined in Section 2.
