@@ -7,13 +7,13 @@ use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
 };
 use droidnest_runtime::{
-    ActivityLifecycle, ActivityState, inspect_apk, interpret_activity_on_create_with_resources,
-    load_apk_activity,
+    ActivityLifecycle, ActivityState, RuntimeServiceState, inspect_apk,
+    interpret_activity_on_create_with_resources, load_apk_activity,
 };
 
 const USAGE: &str = "\
 Usage: droidnest-runtime inspect <apk-path>
-       droidnest-runtime session <apk-path>
+       droidnest-runtime session <apk-path> [--storage-root <path>]
        droidnest-runtime --help
        droidnest-runtime --version
 ";
@@ -48,16 +48,29 @@ fn main() -> ExitCode {
             }
         }
         Some("session") => {
-            if arguments.len() != 2 {
+            let storage_root = match arguments.as_slice() {
+                [_, _, flag, path] if flag == "--storage-root" => Some(PathBuf::from(path)),
+                [_, _] => None,
+                _ => {
+                    return print_response(
+                        RuntimeResponse::failure(
+                            "invalid_arguments",
+                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>]",
+                        ),
+                        2,
+                    );
+                }
+            };
+            if arguments.len() < 2 {
                 return print_response(
                     RuntimeResponse::failure(
                         "invalid_arguments",
-                        "usage: droidnest-runtime session <apk-path>",
+                        "usage: droidnest-runtime session <apk-path> [--storage-root <path>]",
                     ),
                     2,
                 );
             }
-            run_session(PathBuf::from(&arguments[1]))
+            run_session(PathBuf::from(&arguments[1]), storage_root)
         }
         _ => print_response(
             RuntimeResponse::failure(
@@ -69,7 +82,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_session(path: PathBuf) -> ExitCode {
+fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
     let info = match inspect_apk(&path) {
         Ok(info) => info,
         Err(error) => {
@@ -109,7 +122,7 @@ fn run_session(path: PathBuf) -> ExitCode {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut line = String::new();
-    let mut clipboard_text: Option<String> = None;
+    let mut services = RuntimeServiceState::new(storage_root);
     loop {
         line.clear();
         match input.read_line(&mut line) {
@@ -156,7 +169,7 @@ fn run_session(path: PathBuf) -> ExitCode {
                         (Some(request_id), Some(clipboard)) => match clipboard.operation.as_str() {
                             "write" => match clipboard.text {
                                 Some(text) => {
-                                    clipboard_text = Some(text.clone());
+                                    services.write_clipboard(text.clone());
                                     if print_session_event(
                                         RuntimeSessionEvent::clipboard(
                                             request_id,
@@ -187,7 +200,7 @@ fn run_session(path: PathBuf) -> ExitCode {
                                     RuntimeSessionEvent::clipboard(
                                         request_id,
                                         "read",
-                                        clipboard_text.clone(),
+                                        services.read_clipboard(),
                                     ),
                                     0,
                                 ) != ExitCode::SUCCESS
@@ -213,6 +226,59 @@ fn run_session(path: PathBuf) -> ExitCode {
                                 RuntimeSessionEvent::failure(
                                     "invalid_clipboard_request",
                                     "clipboard command requires requestId and clipboard",
+                                ),
+                                0,
+                            ) != ExitCode::SUCCESS
+                            {
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                }
+                Ok(command) if command.command == "storage" => {
+                    match (command.request_id, command.storage) {
+                        (Some(request_id), Some(storage)) => {
+                            let operation = storage.operation.clone();
+                            let path = storage.path.clone();
+                            let result = match storage.operation.as_str() {
+                                "read" => services.read_storage(&storage.path),
+                                "write" => services
+                                    .write_storage(&storage.path, storage.text.as_deref())
+                                    .map(|()| None),
+                                "delete" => services.delete_storage(&storage.path).map(|()| None),
+                                _ => Err(droidnest_runtime::StorageError::InvalidRequest),
+                            };
+                            match result {
+                                Ok(text) => {
+                                    if print_session_event(
+                                        RuntimeSessionEvent::storage(
+                                            request_id, operation, path, text,
+                                        ),
+                                        0,
+                                    ) != ExitCode::SUCCESS
+                                    {
+                                        return ExitCode::from(2);
+                                    }
+                                }
+                                Err(error) => {
+                                    if print_session_event(
+                                        RuntimeSessionEvent::failure(
+                                            error.code(),
+                                            error.to_string(),
+                                        ),
+                                        0,
+                                    ) != ExitCode::SUCCESS
+                                    {
+                                        return ExitCode::from(2);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            if print_session_event(
+                                RuntimeSessionEvent::failure(
+                                    "invalid_storage_request",
+                                    "storage command requires requestId and storage",
                                 ),
                                 0,
                             ) != ExitCode::SUCCESS

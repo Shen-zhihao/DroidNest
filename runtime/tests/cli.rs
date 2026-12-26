@@ -445,3 +445,84 @@ fn session_reads_and_writes_clipboard_per_session() {
     );
     assert!(child.wait().expect("wait for runtime session").success());
 }
+
+#[test]
+fn session_reads_and_writes_scoped_storage() {
+    let directory = TempDir::new();
+    let path = write_cli_apk(&directory);
+    let path_text = path.to_str().expect("utf-8 path");
+    let storage_root = directory.join("app-data");
+    let storage_root_text = storage_root.to_str().expect("utf-8 storage path");
+
+    let mut child = runtime()
+        .args(["session", path_text, "--storage-root", storage_root_text])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn runtime session");
+    let stdout = child.stdout.take().expect("session stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read ready event");
+    let mut stdin = child.stdin.take().expect("session stdin");
+
+    stdin
+        .write_all(
+            br#"{"command":"storage","requestId":"storage-write","storage":{"operation":"write","path":"preferences/state.txt","text":"hello storage"}}
+"#,
+        )
+        .expect("write storage command");
+    stdin.flush().expect("flush storage command");
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .expect("read storage write event");
+    let write_event: Value = serde_json::from_str(line.trim()).expect("parse storage write event");
+    assert_eq!(write_event["event"], "storage");
+    assert_eq!(write_event["requestId"], "storage-write");
+    assert_eq!(write_event["storage"]["operation"], "write");
+    assert_eq!(write_event["storage"]["path"], "preferences/state.txt");
+
+    stdin
+        .write_all(
+            br#"{"command":"storage","requestId":"storage-read","storage":{"operation":"read","path":"preferences/state.txt","text":null}}
+"#,
+        )
+        .expect("write storage read command");
+    stdin.flush().expect("flush storage read command");
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .expect("read storage read event");
+    let read_event: Value = serde_json::from_str(line.trim()).expect("parse storage read event");
+    assert_eq!(read_event["event"], "storage");
+    assert_eq!(read_event["storage"]["text"], "hello storage");
+
+    stdin
+        .write_all(
+            br#"{"command":"storage","requestId":"storage-traversal","storage":{"operation":"write","path":"../escape.txt","text":"blocked"}}
+"#,
+        )
+        .expect("write traversal command");
+    stdin.flush().expect("flush traversal command");
+    line.clear();
+    reader.read_line(&mut line).expect("read traversal error");
+    let traversal: Value = serde_json::from_str(line.trim()).expect("parse traversal error");
+    assert_eq!(traversal["event"], "error");
+    assert_eq!(traversal["error"]["code"], "storage_path_traversal");
+
+    stdin
+        .write_all(b"{\"command\":\"shutdown\"}\n")
+        .expect("write shutdown command");
+    stdin.flush().expect("flush shutdown command");
+    drop(stdin);
+    line.clear();
+    reader.read_line(&mut line).expect("read destroyed event");
+    line.clear();
+    reader.read_line(&mut line).expect("read stopped event");
+    assert_eq!(
+        serde_json::from_str::<Value>(line.trim()).unwrap()["event"],
+        "stopped"
+    );
+    assert!(child.wait().expect("wait for runtime session").success());
+}

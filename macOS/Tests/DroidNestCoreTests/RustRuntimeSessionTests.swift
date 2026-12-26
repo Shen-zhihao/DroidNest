@@ -73,12 +73,17 @@ struct RustRuntimeSessionTests {
   func readsAndWritesClipboardThroughTheRuntimeSession() throws {
     let directory = try TemporaryDirectory()
     let apkURL = directory.url.appendingPathComponent("clipboard.apk")
+    let storageRootURL = directory.url.appendingPathComponent("app-data", isDirectory: true)
     let runtimeURL = try directory.writeExecutable(
       "droidnest-runtime",
       script: """
         #!/bin/sh
+        if [ "$3" != "--storage-root" ] || [ "$4" != "\(storageRootURL.path)" ]; then
+          exit 91
+        fi
         printf '%s\\n' '{"event":"ready","data":{"package":{"packageName":"com.example.clipboard","versionCode":1,"versionName":"1","abis":[],"permissions":[]},"activity":{"className":"com.example.MainActivity","dexVersion":"035","declaredMethodCount":1,"onCreateCodeUnits":1}}}'
         clipboard_text=""
+        storage_text=""
         while IFS= read -r command; do
           request_id=$(printf '%s' "$command" | sed -n 's/.*"requestId":"\\([^\"]*\\)".*/\\1/p')
           case "$command" in
@@ -87,6 +92,20 @@ struct RustRuntimeSessionTests {
               printf '%s\\n' '{"event":"view","view":{"type":"text","text":"Clipboard"}}'
               printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"started"}}'
               printf '%s\\n' '{"event":"activity","activity":{"className":"com.example.MainActivity","state":"resumed"}}'
+              ;;
+            *storage*write*)
+              storage_path=$(printf '%s' "$command" | sed -n 's/.*"path":"\\([^\"]*\\)".*/\\1/p')
+              storage_text=$(printf '%s' "$command" | sed -n 's/.*"text":"\\([^\"]*\\)".*/\\1/p')
+              printf '{"event":"storage","requestId":"%s","storage":{"operation":"write","path":"%s","text":null}}\\n' "$request_id" "$storage_path"
+              ;;
+            *storage*read*)
+              storage_path=$(printf '%s' "$command" | sed -n 's/.*"path":"\\([^\"]*\\)".*/\\1/p')
+              printf '{"event":"storage","requestId":"%s","storage":{"operation":"read","path":"%s","text":"%s"}}\\n' "$request_id" "$storage_path" "$storage_text"
+              ;;
+            *storage*delete*)
+              storage_path=$(printf '%s' "$command" | sed -n 's/.*"path":"\\([^\"]*\\)".*/\\1/p')
+              storage_text=""
+              printf '{"event":"storage","requestId":"%s","storage":{"operation":"delete","path":"%s","text":null}}\\n' "$request_id" "$storage_path"
               ;;
             *\\"operation\\":\\"write\\"*)
               clipboard_text="hello from Swift"
@@ -112,10 +131,13 @@ struct RustRuntimeSessionTests {
     )
     let session = RustRuntimeSession(runtimeURL: runtimeURL)
 
-    _ = try session.start(apkURL: apkURL)
+    _ = try session.start(apkURL: apkURL, storageRootURL: storageRootURL)
     #expect(try session.readClipboard() == nil)
     try session.writeClipboard("ignored by fixture")
     #expect(try session.readClipboard() == "hello from Swift")
+    try session.writeStorage("stored from Swift", at: "preferences/state.txt")
+    #expect(try session.readStorage(at: "preferences/state.txt") == "stored from Swift")
+    try session.deleteStorage(at: "preferences/state.txt")
     session.stop()
   }
 }

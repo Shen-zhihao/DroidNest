@@ -143,6 +143,36 @@ Invalid clipboard payloads return `invalid_clipboard_request`, and an
 operation other than `read` or `write` returns
 `invalid_clipboard_operation`.
 
+Application storage commands are scoped to the storage root supplied when the
+session starts. The host assigns one root to each installed package. Storage
+paths are relative files, and the runtime rejects absolute paths, parent
+components, and symlinks that leave the root.
+
+```text
+droidnest-runtime session <apk-path> --storage-root <application-data-path>
+```
+
+```json
+{"command":"storage","requestId":"storage-write-1","storage":{"operation":"write","path":"preferences/state.txt","text":"hello"}}
+```
+
+```json
+{"event":"storage","requestId":"storage-write-1","storage":{"operation":"write","path":"preferences/state.txt","text":null}}
+```
+
+```json
+{"command":"storage","requestId":"storage-read-1","storage":{"operation":"read","path":"preferences/state.txt","text":null}}
+```
+
+```json
+{"event":"storage","requestId":"storage-read-1","storage":{"operation":"read","path":"preferences/state.txt","text":"hello"}}
+```
+
+`delete` removes one file and succeeds when the file is already absent.
+Invalid payloads return `invalid_storage_request`, a path that leaves the
+application root returns `storage_path_traversal`, and an unavailable or
+failed root returns `storage_unavailable` or `storage_io_error`.
+
 Stopped event:
 
 ```json
@@ -151,7 +181,7 @@ Stopped event:
 
 The session loads DEX metadata and code items into Rust data structures, interprets a small `onCreate` instruction subset, builds a serializable View tree, and simulates the Activity lifecycle. The supported subset includes register moves such as `move-object/from16`, constants, `const-class`, object allocation placeholders, casts, static field placeholders, range and non-range invokes, and simple branches. The View bridge creates Text, Button, Image, Column, Row, Scroll, and Spacer nodes. `ViewGroup.addView` appends children to Column and Row nodes, and `Activity.setContentView` assigns the root. Invalid or unsupported instructions produce an `error` event and leave the session running.
 
-Session-only error codes are `unsupported_command` for an unknown JSON command, `invalid_request` for malformed JSON, `input_error` when stdin cannot be read, `launch_activity_missing` when the manifest has no Activity, `dex_missing` when `classes.dex` is absent, `dex_too_large` when it exceeds 256 MiB, `dex_unreadable` when the entry cannot be read, `dex_invalid` when the DEX structure is invalid, `activity_class_missing` when the manifest class is absent from the DEX, `unsupported_opcode` for an instruction outside the subset, `unsupported_method` for an unknown bridge target, and `view_missing` when `onCreate` produces no root View. These events do not use the `ok` response envelope.
+Session-only error codes are `unsupported_command` for an unknown JSON command, `invalid_request` for malformed JSON, `input_error` when stdin cannot be read, `launch_activity_missing` when the manifest has no Activity, `dex_missing` when `classes.dex` is absent, `dex_too_large` when it exceeds 256 MiB, `dex_unreadable` when the entry cannot be read, `dex_invalid` when the DEX structure is invalid, `activity_class_missing` when the manifest class is absent from the DEX, `unsupported_opcode` for an instruction outside the subset, `unsupported_method` for an unknown bridge target, `view_missing` when `onCreate` produces no root View, `invalid_clipboard_request` and `invalid_clipboard_operation` for malformed clipboard commands, `invalid_storage_request` for malformed storage commands, `storage_unavailable` when no storage root was supplied, `storage_path_traversal` for a path outside the root, and `storage_io_error` for a filesystem failure. These events do not use the `ok` response envelope.
 
 ## Data fields
 

@@ -3,18 +3,30 @@ import Foundation
 @MainActor
 public final class RuntimeSessionCoordinator {
   private let locator: RuntimeExecutableLocator
+  private let storageRootURL: URL
   private var sessions: [UUID: RustRuntimeSession] = [:]
   private var infos: [UUID: RustRuntimeSessionInfo] = [:]
 
-  public init(locator: RuntimeExecutableLocator = RuntimeExecutableLocator()) {
+  public init(
+    locator: RuntimeExecutableLocator = RuntimeExecutableLocator(),
+    storageRootURL: URL? = nil
+  ) {
     self.locator = locator
+    self.storageRootURL = storageRootURL ?? Self.defaultStorageRootURL()
   }
 
   public func start(for artifact: ApkArtifact) throws -> RustRuntimeSessionInfo {
     stop(for: artifact.id)
     let session = RustRuntimeSession(locator: locator)
+    let appStorageURL = storageRootURL.appendingPathComponent(
+      Self.storageDirectoryName(for: artifact),
+      isDirectory: true
+    )
     do {
-      let info = try session.start(apkURL: URL(fileURLWithPath: artifact.sourcePath))
+      let info = try session.start(
+        apkURL: URL(fileURLWithPath: artifact.sourcePath),
+        storageRootURL: appStorageURL
+      )
       sessions[artifact.id] = session
       infos[artifact.id] = info
       return info
@@ -64,5 +76,49 @@ public final class RuntimeSessionCoordinator {
       throw RustRuntimeSessionError.runtimeFailed
     }
     return try session.readClipboard()
+  }
+
+  public func writeStorage(_ text: String, at path: String, to artifactID: ApkArtifact.ID) throws {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try session.writeStorage(text, at: path)
+  }
+
+  public func readStorage(at path: String, from artifactID: ApkArtifact.ID) throws -> String? {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    return try session.readStorage(at: path)
+  }
+
+  public func deleteStorage(at path: String, from artifactID: ApkArtifact.ID) throws {
+    guard let session = sessions[artifactID], session.isRunning else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try session.deleteStorage(at: path)
+  }
+
+  private static func defaultStorageRootURL() -> URL {
+    let applicationSupport = FileManager.default.urls(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask
+    ).first
+      ?? FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support", isDirectory: true)
+    return applicationSupport.appendingPathComponent("DroidNest/AppData", isDirectory: true)
+  }
+
+  private static func storageDirectoryName(for artifact: ApkArtifact) -> String {
+    let packageName = artifact.packageInfo.packageName
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+    guard packageName.isEmpty == false,
+      packageName != ".",
+      packageName != "..",
+      packageName.unicodeScalars.allSatisfy({ allowed.contains($0) })
+    else {
+      return artifact.id.uuidString
+    }
+    return packageName
   }
 }

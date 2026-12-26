@@ -44,6 +44,10 @@ public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
         return "当前 APK 使用了尚未支持的界面指令。"
       case "invalid_clipboard_operation", "invalid_clipboard_request":
         return "当前 APK 发起了无效的剪贴板请求。"
+      case "invalid_storage_request", "storage_path_traversal":
+        return "当前 APK 发起了无效的应用存储请求。"
+      case "storage_unavailable", "storage_io_error":
+        return "应用存储暂时不可用。"
       default:
         return "无法启动该安装包。"
       }
@@ -250,7 +254,7 @@ public final class RustRuntimeSession {
     process?.isRunning == true
   }
 
-  public func start(apkURL: URL) throws -> RustRuntimeSessionInfo {
+  public func start(apkURL: URL, storageRootURL: URL? = nil) throws -> RustRuntimeSessionInfo {
     stop()
 
     guard let runtimeURL = resolveRuntime() else {
@@ -261,7 +265,11 @@ public final class RustRuntimeSession {
     let outputPipe = Pipe()
     let process = Process()
     process.executableURL = runtimeURL
-    process.arguments = ["session", apkURL.path]
+    var arguments = ["session", apkURL.path]
+    if let storageRootURL {
+      arguments.append(contentsOf: ["--storage-root", storageRootURL.path])
+    }
+    process.arguments = arguments
     process.standardInput = inputPipe
     process.standardOutput = outputPipe
     process.standardError = FileHandle.nullDevice
@@ -388,6 +396,18 @@ public final class RustRuntimeSession {
     try requestClipboard(operation: "read", text: nil)
   }
 
+  public func writeStorage(_ text: String, at path: String) throws {
+    _ = try requestStorage(operation: "write", path: path, text: text)
+  }
+
+  public func readStorage(at path: String) throws -> String? {
+    try requestStorage(operation: "read", path: path, text: nil)
+  }
+
+  public func deleteStorage(at path: String) throws {
+    _ = try requestStorage(operation: "delete", path: path, text: nil)
+  }
+
   deinit {
     if let process, process.isRunning {
       process.terminate()
@@ -460,6 +480,35 @@ public final class RustRuntimeSession {
     return response.clipboard?.text
   }
 
+  private func requestStorage(operation: String, path: String, text: String?) throws -> String? {
+    let requestID = UUID().uuidString
+    let request = RuntimeStorageRequest(
+      command: "storage",
+      requestId: requestID,
+      storage: RuntimeStorageOperation(operation: operation, path: path, text: text)
+    )
+    let data = try JSONEncoder().encode(request) + Data("\n".utf8)
+    guard let inputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    try inputPipe.fileHandleForWriting.write(contentsOf: data)
+    guard let outputPipe else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    let response = try readEvent(from: outputPipe.fileHandleForReading)
+    if response.event == "error" {
+      throw RustRuntimeSessionError.rejected(code: response.error?.code ?? "unknown")
+    }
+    guard response.event == "storage",
+      response.requestId == requestID,
+      response.storage?.operation == operation,
+      response.storage?.path == path
+    else {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+    return response.storage?.text
+  }
+
   private func terminateProcess() {
     if let process, process.isRunning {
       process.terminate()
@@ -489,6 +538,7 @@ private struct RuntimeSessionEventEnvelope: Decodable {
   let error: RuntimeSessionErrorEnvelope?
   let ack: RuntimeAckEnvelope?
   let clipboard: RuntimeClipboardEnvelope?
+  let storage: RuntimeStorageEnvelope?
 }
 
 private struct RuntimeInputRequest: Encodable {
@@ -508,12 +558,30 @@ private struct RuntimeClipboardOperation: Encodable {
   let text: String?
 }
 
+private struct RuntimeStorageRequest: Encodable {
+  let command: String
+  let requestId: String
+  let storage: RuntimeStorageOperation
+}
+
+private struct RuntimeStorageOperation: Encodable {
+  let operation: String
+  let path: String
+  let text: String?
+}
+
 private struct RuntimeAckEnvelope: Decodable {
   let kind: String
 }
 
 private struct RuntimeClipboardEnvelope: Decodable {
   let operation: String
+  let text: String?
+}
+
+private struct RuntimeStorageEnvelope: Decodable {
+  let operation: String
+  let path: String
   let text: String?
 }
 

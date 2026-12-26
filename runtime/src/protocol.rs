@@ -26,6 +26,8 @@ pub struct RuntimeCommand {
     pub input: Option<RuntimeInputEvent>,
     #[serde(default)]
     pub clipboard: Option<RuntimeClipboardRequest>,
+    #[serde(default)]
+    pub storage: Option<RuntimeStorageRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,22 @@ pub struct RuntimeClipboardRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeClipboardResult {
     pub operation: String,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStorageRequest {
+    pub operation: String,
+    pub path: String,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStorageResult {
+    pub operation: String,
+    pub path: String,
     pub text: Option<String>,
 }
 
@@ -97,6 +115,8 @@ pub struct RuntimeSessionEvent {
     pub ack: Option<RuntimeAck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<RuntimeClipboardResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<RuntimeStorageResult>,
 }
 
 impl RuntimeSessionEvent {
@@ -110,6 +130,7 @@ impl RuntimeSessionEvent {
             error: None,
             ack: None,
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -123,6 +144,7 @@ impl RuntimeSessionEvent {
             error: None,
             ack: None,
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -139,6 +161,7 @@ impl RuntimeSessionEvent {
             error: None,
             ack: None,
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -152,6 +175,7 @@ impl RuntimeSessionEvent {
             error: None,
             ack: None,
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -168,6 +192,7 @@ impl RuntimeSessionEvent {
             }),
             ack: None,
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -181,6 +206,7 @@ impl RuntimeSessionEvent {
             error: None,
             ack: Some(RuntimeAck { kind: kind.into() }),
             clipboard: None,
+            storage: None,
         }
     }
 
@@ -199,6 +225,30 @@ impl RuntimeSessionEvent {
             ack: None,
             clipboard: Some(RuntimeClipboardResult {
                 operation: operation.into(),
+                text,
+            }),
+            storage: None,
+        }
+    }
+
+    pub fn storage(
+        request_id: impl Into<String>,
+        operation: impl Into<String>,
+        path: impl Into<String>,
+        text: Option<String>,
+    ) -> Self {
+        Self {
+            event: "storage".to_string(),
+            request_id: Some(request_id.into()),
+            data: None,
+            activity: None,
+            view: None,
+            error: None,
+            ack: None,
+            clipboard: None,
+            storage: Some(RuntimeStorageResult {
+                operation: operation.into(),
+                path: path.into(),
                 text,
             }),
         }

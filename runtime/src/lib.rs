@@ -14,6 +14,7 @@ mod manifest;
 mod package;
 pub mod protocol;
 mod resources;
+mod services;
 mod view;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ pub use interpreter::{
 pub use layout::{LayoutError, inflate_layout};
 pub use package::PackageKind;
 pub use resources::{ResourceError, ResourceTable, RuntimeResources};
+pub use services::{RuntimeServiceState, StorageError};
 pub use view::BasicView;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -32,9 +32,10 @@ fi
 
 inspect_output="$temporary_directory/inspect.json"
 session_output="$temporary_directory/session.jsonl"
+storage_directory="$temporary_directory/storage"
 "$runtime_binary" inspect "$apk_path" > "$inspect_output"
 printf '%s\n%s\n' '{"command":"start_activity"}' '{"command":"shutdown"}' \
-  | "$runtime_binary" session "$apk_path" > "$session_output"
+  | "$runtime_binary" session "$apk_path" --storage-root "$storage_directory" > "$session_output"
 
 python3 - "$inspect_output" "$session_output" "$apk_path" <<'PY'
 import json
@@ -48,18 +49,37 @@ ready = next((event for event in events if event.get("event") == "ready"), None)
 activity_events = [event for event in events if event.get("event") == "activity"]
 view_events = [event for event in events if event.get("event") == "view"]
 errors = [event for event in events if event.get("event") == "error"]
+view_event = view_events[-1] if view_events else None
+view = view_event.get("view") if view_event else None
+is_diagnostic = isinstance(view, dict) and view.get("type") == "diagnostic"
+
+first_unsupported_operation = None
+if is_diagnostic:
+    detail = view.get("detail", "")
+    if "Compose Runtime 桥接停在 " in detail:
+        first_unsupported_operation = detail.split("Compose Runtime 桥接停在 ", 1)[1].split("。", 1)[0]
+    elif "最近调用 " in detail:
+        first_unsupported_operation = detail.split("最近调用 ", 1)[1].split("、", 1)[0].rstrip("。")
 
 result = {
     "apk": apk_path,
     "inspection": inspect,
     "ready": ready is not None,
     "activityStates": [event["activity"]["state"] for event in activity_events if event.get("activity")],
-    "viewEvent": view_events[-1] if view_events else None,
+    "viewEvent": view_event,
+    "viewKind": "diagnostic" if is_diagnostic else ("rendered" if view is not None else "missing"),
+    "diagnosticView": view_event if is_diagnostic else None,
+    "renderedView": view_event if view is not None and not is_diagnostic else None,
+    "firstUnsupportedOperation": first_unsupported_operation,
     "errors": errors,
     "stopped": any(event.get("event") == "stopped" for event in events),
 }
 print(json.dumps(result, ensure_ascii=False, indent=2))
 
+if errors:
+    raise SystemExit("runtime emitted error events")
 if inspect.get("ok") is not True or ready is None or result["stopped"] is not True:
-    raise SystemExit(1)
+    raise SystemExit("runtime session did not complete the required handshake")
+if view is None:
+    raise SystemExit("runtime session did not emit a View event")
 PY
