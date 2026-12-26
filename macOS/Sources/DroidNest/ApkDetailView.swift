@@ -166,7 +166,11 @@ struct ApkDetailView: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
     } else {
-      FlowLayout(spacing: 8) {
+      LazyVGrid(
+        columns: [GridItem(.adaptive(minimum: 112, maximum: 180), alignment: .leading)],
+        alignment: .leading,
+        spacing: 8
+      ) {
         ForEach(packageInfo.abis, id: \.self) { abi in
           HStack(spacing: 6) {
             Image(systemName: "cpu")
@@ -198,58 +202,5 @@ private struct InfoLabel: View {
       .font(.callout)
       .foregroundStyle(.secondary)
       .frame(width: 72, alignment: .leading)
-  }
-}
-
-private struct FlowLayout: Layout {
-  var spacing: CGFloat = 8
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let maximumWidth = proposal.width ?? .infinity
-    var rowWidth: CGFloat = 0
-    var rowHeight: CGFloat = 0
-    var totalHeight: CGFloat = 0
-    var widestRow: CGFloat = 0
-
-    for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if rowWidth > 0 && rowWidth + spacing + size.width > maximumWidth {
-        widestRow = max(widestRow, rowWidth)
-        totalHeight += rowHeight + spacing
-        rowWidth = 0
-        rowHeight = 0
-      }
-      rowWidth = rowWidth == 0 ? size.width : rowWidth + spacing + size.width
-      rowHeight = max(rowHeight, size.height)
-    }
-    widestRow = max(widestRow, rowWidth)
-    totalHeight += rowHeight
-    return CGSize(width: min(widestRow, maximumWidth), height: totalHeight)
-  }
-
-  func placeSubviews(
-    in bounds: CGRect,
-    proposal: ProposedViewSize,
-    subviews: Subviews,
-    cache: inout ()
-  ) {
-    var x = bounds.minX
-    var y = bounds.minY
-    var rowHeight: CGFloat = 0
-    for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if x > bounds.minX && x + size.width > bounds.maxX {
-        x = bounds.minX
-        y += rowHeight + spacing
-        rowHeight = 0
-      }
-      subview.place(
-        at: CGPoint(x: x, y: y),
-        anchor: .topLeading,
-        proposal: ProposedViewSize(size)
-      )
-      x += size.width + spacing
-      rowHeight = max(rowHeight, size.height)
-    }
   }
 }
