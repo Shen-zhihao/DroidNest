@@ -941,8 +941,11 @@ fn invoke_bridge(
     if opcode == OP_INVOKE_SUPER || opcode == OP_INVOKE_SUPER_RANGE {
         return Ok(None);
     }
-    if class_name.contains("androidx/compose") || method_name == "setContent" {
-        *root_view = Some(ComposeBridge::diagnostic());
+    if class_name.contains("androidx/compose") {
+        *root_view = Some(ComposeBridge::diagnostic_for(format!(
+            "{}->{}",
+            class_name, method_name
+        )));
         return Ok(Some(RegisterValue::Object));
     }
     if call_depth < 8
@@ -970,6 +973,13 @@ fn invoke_bridge(
         if nested.next_activity_class.is_some() {
             *next_activity_class = nested.next_activity_class;
         }
+        return Ok(Some(RegisterValue::Object));
+    }
+    if method_name == "setContent" {
+        *root_view = Some(ComposeBridge::diagnostic_for(format!(
+            "{}->{}",
+            class_name, method_name
+        )));
         return Ok(Some(RegisterValue::Object));
     }
     if matches!(
