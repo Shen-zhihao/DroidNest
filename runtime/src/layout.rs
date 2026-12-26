@@ -88,13 +88,13 @@ fn inflate_element(
             if orientation_attribute(element) == 0 {
                 BasicView::Row {
                     children,
-                    spacing,
+                    spacing: 0,
                     padding: spacing,
                 }
             } else {
                 BasicView::Column {
                     children,
-                    spacing,
+                    spacing: 0,
                     padding: spacing,
                 }
             }
@@ -168,8 +168,36 @@ fn dimension_attribute(
             }),
             _ => None,
         },
+        AttributeValue::Dimension(value) => decode_dimension(*value),
         _ => None,
     }
+}
+
+fn decode_dimension(value: u32) -> Option<LayoutDimension> {
+    let unit = value & 0x0f;
+    if unit > 5 {
+        return None;
+    }
+    let radix = ((value >> 4) & 0x03) as usize;
+    let raw_mantissa = (value >> 8) & 0x00ff_ffff;
+    let mantissa = if raw_mantissa & 0x0080_0000 != 0 {
+        (raw_mantissa | 0xff00_0000) as i32
+    } else {
+        raw_mantissa as i32
+    };
+    let multipliers = [
+        0.00390625_f64,
+        0.000244140625,
+        0.000015258789,
+        0.000000059604645,
+    ];
+    let pixels = (f64::from(mantissa) * multipliers[radix]).round();
+    if pixels < 0.0 {
+        return None;
+    }
+    Some(LayoutDimension::Dp {
+        value: (pixels as u32).min(4096),
+    })
 }
 
 fn text_attribute(element: &XmlElement, resources: &ResourceTable) -> Option<String> {
@@ -195,6 +223,10 @@ fn padding_attribute(element: &XmlElement) -> u32 {
         })
         .and_then(|attribute| match attribute.value {
             AttributeValue::Integer(value) if value >= 0 => Some((value as u32).min(4096)),
+            AttributeValue::Dimension(value) => match decode_dimension(value) {
+                Some(LayoutDimension::Dp { value }) => Some(value),
+                _ => None,
+            },
             _ => None,
         })
         .unwrap_or(0)

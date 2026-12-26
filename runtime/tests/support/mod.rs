@@ -25,6 +25,7 @@ const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
 const TYPE_STRING: u8 = 0x03;
 const TYPE_REFERENCE: u8 = 0x01;
 const TYPE_INT_DEC: u8 = 0x10;
+const TYPE_DIMENSION: u8 = 0x05;
 
 static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -63,6 +64,7 @@ pub enum AttrValue {
     String(String),
     Int(i32),
     Reference(u32),
+    Dimension(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +112,16 @@ impl Attr {
             name: name.to_string(),
             resource_id: Some(resource_id),
             value: AttrValue::Reference(reference),
+            hide_name: false,
+            android_namespace: true,
+        }
+    }
+
+    pub fn android_dimension(name: &str, resource_id: u32, value: u32) -> Self {
+        Self {
+            name: name.to_string(),
+            resource_id: Some(resource_id),
+            value: AttrValue::Dimension(value),
             hide_name: false,
             android_namespace: true,
         }
@@ -370,6 +382,7 @@ pub fn build_axml(elements: &[Element], utf8: bool) -> Vec<u8> {
                 }
                 AttrValue::Int(value) => (NO_INDEX, TYPE_INT_DEC, *value as u32),
                 AttrValue::Reference(reference) => (NO_INDEX, TYPE_REFERENCE, *reference),
+                AttrValue::Dimension(value) => (NO_INDEX, TYPE_DIMENSION, *value),
             };
             attrs.push(PreparedAttr {
                 namespace,

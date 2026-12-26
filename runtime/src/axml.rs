@@ -18,6 +18,7 @@ const TYPE_STRING: u8 = 0x03;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
 const TYPE_INT_BOOLEAN: u8 = 0x12;
+const TYPE_DIMENSION: u8 = 0x05;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AttributeValue {
@@ -25,6 +26,7 @@ pub(crate) enum AttributeValue {
     Integer(i64),
     Boolean(bool),
     Reference(u32),
+    Dimension(u32),
     Other(u32),
 }
 
@@ -192,6 +194,7 @@ fn parse_start_element(
             TYPE_INT_DEC => AttributeValue::Integer(i64::from(data as i32)),
             TYPE_INT_HEX => AttributeValue::Integer(i64::from(data)),
             TYPE_INT_BOOLEAN => AttributeValue::Boolean(data != 0),
+            TYPE_DIMENSION => AttributeValue::Dimension(data),
             TYPE_REFERENCE => AttributeValue::Reference(data),
             TYPE_NULL => match pool.get(raw_value_index)? {
                 Some(raw_value) if !raw_value.is_empty() => AttributeValue::String(raw_value),

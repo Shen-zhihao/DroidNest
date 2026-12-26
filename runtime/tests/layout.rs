@@ -42,7 +42,7 @@ fn inflates_linear_layout_and_common_views() {
                     text: "Continue".to_string(),
                 },
             ],
-            spacing: 12,
+            spacing: 0,
             padding: 12,
         }
     );
@@ -71,7 +71,7 @@ fn preserves_basic_layout_width_height_and_padding() {
             Element::at_depth(
                 "TextView",
                 vec![
-                    Attr::android_int("layout_width", 0x0101_00f4, 120),
+                    Attr::android_dimension("layout_width", 0x0101_00f4, 0x0010_0001),
                     Attr::android_int("layout_height", 0x0101_00f5, -2),
                     Attr::android_int("padding", 0x0101_000d, 3),
                 ],
@@ -92,7 +92,7 @@ fn preserves_basic_layout_width_height_and_padding() {
                         text: String::new(),
                     }),
                     params: LayoutParams {
-                        width: LayoutDimension::Dp { value: 120 },
+                        width: LayoutDimension::Dp { value: 16 },
                         height: LayoutDimension::WrapContent,
                         padding: 3,
                     },

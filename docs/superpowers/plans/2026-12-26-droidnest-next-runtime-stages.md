@@ -83,7 +83,7 @@
 - [x] Preserve clear errors for missing layout IDs, malformed XML and unsupported View names.
 - [ ] Add a synthetic APK with a compiled layout and validate its JSON View tree.
 - [ ] Validate one real traditional View APK when a reproducible local fixture is available. Otherwise record the environment prerequisite and keep synthetic coverage separate.
-- [ ] Commit with `runtime：完成资源驱动的传统 View 渲染`.
+- [x] Commit with `runtime：完成资源驱动的传统 View 渲染`.
 
 ### Stage 3: Compose host bridge with explicit fallback
 
