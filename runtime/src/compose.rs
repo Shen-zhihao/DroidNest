@@ -37,10 +37,27 @@ impl ComposeBridge {
         )
     }
 
-    pub fn direct_text_call(method_name: &str, text: Option<&str>) -> Option<BasicView> {
-        (method_name == "Text")
-            .then(|| text.map(BasicView::text))
-            .flatten()
+    pub fn direct_text_call(
+        class_name: &str,
+        is_static: bool,
+        return_type: &str,
+        parameter_types: &[String],
+        method_name: &str,
+        text: Option<&str>,
+        compose_content_active: bool,
+    ) -> Option<BasicView> {
+        if !compose_content_active
+            || !is_static
+            || return_type != "V"
+            || method_name != "Text"
+            || !class_name.ends_with("/TextKt;")
+            || !(class_name.contains("/compose/material")
+                || class_name.contains("/compose/foundation/text"))
+            || parameter_types.first().map(String::as_str) != Some("Ljava/lang/String;")
+        {
+            return None;
+        }
+        text.map(BasicView::text)
     }
 }
 

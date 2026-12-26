@@ -209,9 +209,11 @@ pub fn interpret_activity_on_create_with_resources(
         &[],
         resources,
         &mut call_trace,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_method(
     dex: &DexFile,
     code: &DexCode,
@@ -220,6 +222,7 @@ fn execute_method(
     parameter_values: &[RegisterValue],
     resources: Option<&RuntimeResources>,
     call_trace: &mut Vec<String>,
+    compose_content_active: bool,
 ) -> Result<ActivityExecution, InterpreterError> {
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
     let parameter_start = usize::from(code.registers_size.saturating_sub(code.ins_size));
@@ -626,6 +629,7 @@ fn execute_method(
                         root_view: &mut root_view,
                         next_activity_class: &mut next_activity_class,
                         parameter_types: &method_reference.parameter_types,
+                        compose_content_active,
                     },
                 )?;
                 program_counter += 3;
@@ -728,6 +732,7 @@ struct BridgeContext<'a> {
     root_view: &'a mut Option<BasicView>,
     next_activity_class: &'a mut Option<String>,
     parameter_types: &'a [String],
+    compose_content_active: bool,
 }
 
 fn invoke_bridge(
@@ -748,6 +753,7 @@ fn invoke_bridge(
         root_view,
         next_activity_class,
         parameter_types,
+        compose_content_active,
     } = bridge;
     let arguments = arguments
         .into_iter()
@@ -1000,7 +1006,16 @@ fn invoke_bridge(
             RegisterValue::String(text) => Some(text.as_str()),
             _ => None,
         });
-        if let Some(view) = ComposeBridge::direct_text_call(method_name, text) {
+        let is_static = matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE);
+        if let Some(view) = ComposeBridge::direct_text_call(
+            class_name,
+            is_static,
+            return_type,
+            parameter_types,
+            method_name,
+            text,
+            compose_content_active,
+        ) {
             if !root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
                 if let Some(root) = root_view.as_mut() {
                     if !root.append_child(view.clone()) {
@@ -1045,6 +1060,7 @@ fn invoke_bridge(
                     &lambda_arguments,
                     resources,
                     call_trace,
+                    true,
                 ) {
                     Ok(execution) => {
                         if execution.root_view.is_diagnostic()
@@ -1094,6 +1110,7 @@ fn invoke_bridge(
             &arguments,
             resources,
             call_trace,
+            compose_content_active,
         ) {
             Ok(nested) => nested,
             Err(error) => {
