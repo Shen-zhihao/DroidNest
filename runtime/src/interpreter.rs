@@ -1,0 +1,824 @@
+use std::fmt;
+
+use crate::dex::{DexCode, DexFile};
+use crate::view::BasicView;
+
+const OP_NOP: u8 = 0x00;
+const OP_MOVE: u8 = 0x01;
+const OP_MOVE_FROM16: u8 = 0x02;
+const OP_MOVE_16: u8 = 0x03;
+const OP_MOVE_OBJECT: u8 = 0x07;
+const OP_MOVE_OBJECT_FROM16: u8 = 0x08;
+const OP_MOVE_OBJECT_16: u8 = 0x09;
+const OP_MOVE_RESULT_OBJECT: u8 = 0x0a;
+const OP_MOVE_RESULT_WIDE: u8 = 0x0b;
+const OP_RETURN_VOID: u8 = 0x0e;
+const OP_RETURN: u8 = 0x0f;
+const OP_RETURN_WIDE: u8 = 0x10;
+const OP_RETURN_OBJECT: u8 = 0x11;
+const OP_CONST_4: u8 = 0x12;
+const OP_CONST_16: u8 = 0x13;
+const OP_CONST: u8 = 0x14;
+const OP_CONST_HIGH16: u8 = 0x15;
+const OP_CONST_STRING: u8 = 0x1a;
+const OP_CONST_STRING_JUMBO: u8 = 0x1b;
+const OP_CONST_CLASS: u8 = 0x1c;
+const OP_NEW_INSTANCE: u8 = 0x22;
+const OP_CHECK_CAST: u8 = 0x1f;
+const OP_GOTO: u8 = 0x28;
+const OP_GOTO_16: u8 = 0x29;
+const OP_GOTO_32: u8 = 0x2a;
+const OP_IF_EQZ: u8 = 0x38;
+const OP_IF_NEZ: u8 = 0x39;
+const OP_SGET: u8 = 0x60;
+const OP_SGET_WIDE: u8 = 0x61;
+const OP_SGET_OBJECT: u8 = 0x62;
+const OP_SGET_BOOLEAN: u8 = 0x63;
+const OP_SGET_BYTE: u8 = 0x64;
+const OP_SGET_CHAR: u8 = 0x65;
+const OP_SGET_SHORT: u8 = 0x66;
+const OP_INVOKE_DIRECT: u8 = 0x70;
+const OP_INVOKE_SUPER: u8 = 0x6f;
+const OP_INVOKE_VIRTUAL: u8 = 0x6e;
+const OP_INVOKE_STATIC: u8 = 0x71;
+const OP_INVOKE_VIRTUAL_RANGE: u8 = 0x74;
+const OP_INVOKE_SUPER_RANGE: u8 = 0x75;
+const OP_INVOKE_DIRECT_RANGE: u8 = 0x76;
+const OP_INVOKE_STATIC_RANGE: u8 = 0x77;
+const OP_INVOKE_INTERFACE_RANGE: u8 = 0x78;
+
+const VIEW_FACTORY_CLASS: &str = "Lcom/droidnest/runtime/ViewFactory;";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpreterError {
+    InvalidRegister,
+    InvalidInstruction,
+    InvalidConstant,
+    InvalidMethodReference,
+    UnsupportedOpcode {
+        opcode: u8,
+        program_counter: usize,
+    },
+    UnsupportedMethod {
+        class_name: String,
+        method_name: String,
+        opcode: u8,
+    },
+    InvalidViewArgument,
+    ViewMissing,
+}
+
+impl InterpreterError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRegister => "invalid_register",
+            Self::InvalidInstruction => "invalid_instruction",
+            Self::InvalidConstant => "invalid_constant",
+            Self::InvalidMethodReference => "invalid_method_reference",
+            Self::UnsupportedOpcode { .. } => "unsupported_opcode",
+            Self::UnsupportedMethod { .. } => "unsupported_method",
+            Self::InvalidViewArgument => "invalid_view_argument",
+            Self::ViewMissing => "view_missing",
+        }
+    }
+}
+
+impl fmt::Display for InterpreterError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRegister => {
+                write!(formatter, "DEX instruction refers to an invalid register")
+            }
+            Self::InvalidInstruction => write!(formatter, "DEX instruction is truncated"),
+            Self::InvalidConstant => write!(formatter, "DEX constant is invalid"),
+            Self::InvalidMethodReference => write!(formatter, "DEX method reference is invalid"),
+            Self::UnsupportedOpcode {
+                opcode,
+                program_counter,
+            } => write!(
+                formatter,
+                "DEX opcode 0x{opcode:02x} at {program_counter} is not supported"
+            ),
+            Self::UnsupportedMethod {
+                class_name,
+                method_name,
+                opcode,
+            } => write!(
+                formatter,
+                "method {class_name}->{method_name} from opcode 0x{opcode:02x} is not supported by the minimal runtime"
+            ),
+            Self::InvalidViewArgument => write!(formatter, "view bridge arguments are invalid"),
+            Self::ViewMissing => write!(formatter, "Activity did not produce a root View"),
+        }
+    }
+}
+
+impl std::error::Error for InterpreterError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityExecution {
+    pub root_view: BasicView,
+    pub executed_instructions: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegisterValue {
+    Int(i32),
+    String(String),
+    View(BasicView),
+    Object,
+}
+
+pub fn interpret_activity_on_create(
+    dex: &DexFile,
+    activity_class_name: &str,
+) -> Result<ActivityExecution, InterpreterError> {
+    let class_descriptor = format!("L{};", activity_class_name.replace('.', "/"));
+    let class = dex
+        .find_class(&class_descriptor)
+        .ok_or(InterpreterError::InvalidMethodReference)?;
+    let Some(method) = class.find_method("onCreate") else {
+        return Ok(ActivityExecution {
+            root_view: BasicView::text(activity_class_name),
+            executed_instructions: 0,
+        });
+    };
+    let Some(code) = method.code.as_ref() else {
+        return Ok(ActivityExecution {
+            root_view: BasicView::text(activity_class_name),
+            executed_instructions: 0,
+        });
+    };
+    execute_method(dex, code, activity_class_name)
+}
+
+fn execute_method(
+    dex: &DexFile,
+    code: &DexCode,
+    activity_class_name: &str,
+) -> Result<ActivityExecution, InterpreterError> {
+    let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
+    let parameter_start = usize::from(code.registers_size.saturating_sub(code.ins_size));
+    if parameter_start < registers.len() {
+        registers[parameter_start] = RegisterValue::Object;
+    }
+    let mut pending_result = None;
+    let mut root_view = None;
+    let mut program_counter = 0usize;
+    let mut executed_instructions = 0u32;
+
+    while program_counter < code.instructions.len() {
+        let instruction = code.instructions[program_counter];
+        let opcode = (instruction & 0xff) as u8;
+        executed_instructions = executed_instructions.saturating_add(1);
+        match opcode {
+            OP_NOP => {
+                program_counter += 1;
+            }
+            OP_MOVE | OP_MOVE_OBJECT => {
+                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
+                let source = usize::from((instruction >> 12) as u8);
+                copy_register(&mut registers, destination, source)?;
+                program_counter += 1;
+            }
+            OP_MOVE_FROM16 | OP_MOVE_OBJECT_FROM16 => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let source = usize::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                copy_register(&mut registers, destination, source)?;
+                program_counter += 2;
+            }
+            OP_MOVE_16 | OP_MOVE_OBJECT_16 => {
+                let destination = usize::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let source = usize::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 2)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                copy_register(&mut registers, destination, source)?;
+                program_counter += 3;
+            }
+            OP_RETURN_VOID => {
+                return Ok(ActivityExecution {
+                    root_view: root_view.unwrap_or_else(|| {
+                        BasicView::diagnostic(
+                            "Activity 已启动",
+                            format!(
+                                "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
+                                activity_class_name
+                            ),
+                        )
+                    }),
+                    executed_instructions,
+                });
+            }
+            OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let value = pending_result
+                    .take()
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                set_register(&mut registers, destination, value)?;
+                program_counter += 1;
+            }
+            OP_CONST_4 => {
+                let destination = usize::from((instruction >> 12) as u8);
+                let literal = ((instruction >> 8) & 0x0f) as i8;
+                let literal = if literal & 0x08 != 0 {
+                    literal | !0x0f
+                } else {
+                    literal
+                };
+                set_register(
+                    &mut registers,
+                    destination,
+                    RegisterValue::Int(i32::from(literal)),
+                )?;
+                program_counter += 1;
+            }
+            OP_CONST_16 => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let literal = i32::from(i16::from_le_bytes(
+                    code.instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?
+                        .to_le_bytes(),
+                ));
+                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                program_counter += 2;
+            }
+            OP_CONST => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let low = *code
+                    .instructions
+                    .get(program_counter + 1)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let high = *code
+                    .instructions
+                    .get(program_counter + 2)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let literal = i32::from_le_bytes([
+                    low as u8,
+                    (low >> 8) as u8,
+                    high as u8,
+                    (high >> 8) as u8,
+                ]);
+                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                program_counter += 3;
+            }
+            OP_CONST_HIGH16 => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let literal = i32::from(i16::from_le_bytes(
+                    code.instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?
+                        .to_le_bytes(),
+                )) << 16;
+                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                program_counter += 2;
+            }
+            OP_CONST_STRING => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let string_index = *code
+                    .instructions
+                    .get(program_counter + 1)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let value = dex
+                    .string_at(u32::from(string_index))
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                set_register(
+                    &mut registers,
+                    destination,
+                    RegisterValue::String(value.to_string()),
+                )?;
+                program_counter += 2;
+            }
+            OP_CONST_STRING_JUMBO => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let low = *code
+                    .instructions
+                    .get(program_counter + 1)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let high = *code
+                    .instructions
+                    .get(program_counter + 2)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let string_index = u32::from(low) | (u32::from(high) << 16);
+                let value = dex
+                    .string_at(string_index)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                set_register(
+                    &mut registers,
+                    destination,
+                    RegisterValue::String(value.to_string()),
+                )?;
+                program_counter += 3;
+            }
+            OP_CONST_CLASS => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let type_index = u32::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let _ = dex
+                    .type_descriptor_at(type_index)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                set_register(&mut registers, destination, RegisterValue::Object)?;
+                program_counter += 2;
+            }
+            OP_NEW_INSTANCE => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let type_index = u32::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let type_descriptor = dex
+                    .type_descriptor_at(type_index)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                let value = if type_descriptor.ends_with("ComposeView;") {
+                    RegisterValue::View(BasicView::diagnostic(
+                        "Compose Activity",
+                        "已创建 ComposeView，Compose Runtime 桥接仍在开发中。",
+                    ))
+                } else if type_descriptor.contains("LinearLayout")
+                    || type_descriptor.contains("FrameLayout")
+                {
+                    RegisterValue::View(BasicView::column())
+                } else if type_descriptor.contains("TextView") || type_descriptor.contains("Button")
+                {
+                    RegisterValue::View(BasicView::Text {
+                        text: String::new(),
+                    })
+                } else if type_descriptor.contains("ImageView") {
+                    RegisterValue::View(BasicView::Image {
+                        system_name: "photo".to_string(),
+                    })
+                } else if type_descriptor.contains("ScrollView") {
+                    RegisterValue::View(BasicView::Scroll {
+                        child: Box::new(BasicView::column()),
+                        padding: 0,
+                    })
+                } else {
+                    RegisterValue::Object
+                };
+                set_register(&mut registers, destination, value)?;
+                program_counter += 2;
+            }
+            OP_CHECK_CAST => {
+                let register = usize::from((instruction >> 8) as u8);
+                let type_index = u32::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let _ = dex
+                    .type_descriptor_at(type_index)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                let _ = get_register(&registers, register)?;
+                program_counter += 2;
+            }
+            OP_SGET | OP_SGET_WIDE | OP_SGET_OBJECT | OP_SGET_BOOLEAN | OP_SGET_BYTE
+            | OP_SGET_CHAR | OP_SGET_SHORT => {
+                let destination = usize::from((instruction >> 8) as u8);
+                let _field_index = code
+                    .instructions
+                    .get(program_counter + 1)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let value = if opcode == OP_SGET_OBJECT {
+                    RegisterValue::Object
+                } else {
+                    RegisterValue::Int(0)
+                };
+                set_register(&mut registers, destination, value)?;
+                program_counter += 2;
+            }
+            OP_GOTO | OP_GOTO_16 | OP_GOTO_32 => {
+                let offset = match opcode {
+                    OP_GOTO => i32::from((instruction >> 8) as i8),
+                    OP_GOTO_16 => i32::from(i16::from_le_bytes(
+                        code.instructions
+                            .get(program_counter + 1)
+                            .ok_or(InterpreterError::InvalidInstruction)?
+                            .to_le_bytes(),
+                    )),
+                    _ => {
+                        let low = *code
+                            .instructions
+                            .get(program_counter + 1)
+                            .ok_or(InterpreterError::InvalidInstruction)?;
+                        let high = *code
+                            .instructions
+                            .get(program_counter + 2)
+                            .ok_or(InterpreterError::InvalidInstruction)?;
+                        i32::from_le_bytes([
+                            low as u8,
+                            (low >> 8) as u8,
+                            high as u8,
+                            (high >> 8) as u8,
+                        ])
+                    }
+                };
+                program_counter = branch_target(program_counter, offset, code.instructions.len())?;
+            }
+            OP_IF_EQZ | OP_IF_NEZ => {
+                let register = usize::from((instruction >> 8) as u8);
+                let value = get_register(&registers, register)?;
+                let is_zero = matches!(value, RegisterValue::Int(0));
+                let should_branch = if opcode == OP_IF_EQZ {
+                    is_zero
+                } else {
+                    !is_zero
+                };
+                let offset = i16::from_le_bytes(
+                    code.instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?
+                        .to_le_bytes(),
+                );
+                if should_branch {
+                    program_counter =
+                        branch_target(program_counter, i32::from(offset), code.instructions.len())?;
+                } else {
+                    program_counter += 2;
+                }
+            }
+            OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
+                return Ok(ActivityExecution {
+                    root_view: root_view.unwrap_or_else(|| {
+                        BasicView::diagnostic(
+                            "Activity 已启动",
+                            format!(
+                                "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
+                                activity_class_name
+                            ),
+                        )
+                    }),
+                    executed_instructions,
+                });
+            }
+            OP_INVOKE_DIRECT
+            | OP_INVOKE_SUPER
+            | OP_INVOKE_STATIC
+            | OP_INVOKE_VIRTUAL
+            | OP_INVOKE_VIRTUAL_RANGE
+            | OP_INVOKE_SUPER_RANGE
+            | OP_INVOKE_DIRECT_RANGE
+            | OP_INVOKE_STATIC_RANGE
+            | OP_INVOKE_INTERFACE_RANGE => {
+                let (method_index, argument_registers) = if matches!(
+                    opcode,
+                    OP_INVOKE_VIRTUAL_RANGE
+                        | OP_INVOKE_SUPER_RANGE
+                        | OP_INVOKE_DIRECT_RANGE
+                        | OP_INVOKE_STATIC_RANGE
+                        | OP_INVOKE_INTERFACE_RANGE
+                ) {
+                    decode_invoke_range(instruction, code, program_counter)?
+                } else {
+                    decode_invoke(instruction, code, program_counter)?
+                };
+                let method_reference = dex
+                    .method_reference(method_index)
+                    .ok_or(InterpreterError::InvalidMethodReference)?;
+                let arguments = argument_registers
+                    .iter()
+                    .map(|register| get_register(&registers, usize::from(*register)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                pending_result = invoke_bridge(
+                    opcode,
+                    method_reference.declaring_class.as_str(),
+                    method_reference.name.as_str(),
+                    arguments,
+                    &argument_registers,
+                    &mut registers,
+                    &mut root_view,
+                )?;
+                program_counter += 3;
+            }
+            _ => {
+                return Err(InterpreterError::UnsupportedOpcode {
+                    opcode,
+                    program_counter,
+                });
+            }
+        }
+    }
+    Err(InterpreterError::InvalidInstruction)
+}
+
+fn decode_invoke(
+    instruction: u16,
+    code: &DexCode,
+    program_counter: usize,
+) -> Result<(u32, Vec<u16>), InterpreterError> {
+    let register_specification = (instruction >> 8) as u8;
+    let argument_count = usize::from(register_specification & 0x0f);
+    let fifth_register = u16::from(register_specification >> 4);
+    if argument_count > 5 {
+        return Err(InterpreterError::InvalidInstruction);
+    }
+    let method_index = u32::from(
+        *code
+            .instructions
+            .get(program_counter + 1)
+            .ok_or(InterpreterError::InvalidInstruction)?,
+    );
+    let register_list = *code
+        .instructions
+        .get(program_counter + 2)
+        .ok_or(InterpreterError::InvalidInstruction)?;
+    let registers = [
+        register_list & 0x000f,
+        (register_list >> 4) & 0x000f,
+        (register_list >> 8) & 0x000f,
+        (register_list >> 12) & 0x000f,
+        fifth_register,
+    ];
+    Ok((method_index, registers[..argument_count].to_vec()))
+}
+
+fn decode_invoke_range(
+    instruction: u16,
+    code: &DexCode,
+    program_counter: usize,
+) -> Result<(u32, Vec<u16>), InterpreterError> {
+    let argument_count = usize::from((instruction >> 8) as u8);
+    let method_index = u32::from(
+        *code
+            .instructions
+            .get(program_counter + 1)
+            .ok_or(InterpreterError::InvalidInstruction)?,
+    );
+    let first_register = *code
+        .instructions
+        .get(program_counter + 2)
+        .ok_or(InterpreterError::InvalidInstruction)?;
+    let registers = (0..argument_count)
+        .map(|offset| {
+            first_register
+                .checked_add(
+                    u16::try_from(offset).map_err(|_| InterpreterError::InvalidInstruction)?,
+                )
+                .ok_or(InterpreterError::InvalidRegister)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((method_index, registers))
+}
+
+fn invoke_bridge(
+    opcode: u8,
+    class_name: &str,
+    method_name: &str,
+    arguments: Vec<RegisterValue>,
+    argument_registers: &[u16],
+    registers: &mut [RegisterValue],
+    root_view: &mut Option<BasicView>,
+) -> Result<Option<RegisterValue>, InterpreterError> {
+    if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
+        && class_name == VIEW_FACTORY_CLASS
+        && method_name == "text"
+    {
+        let Some(RegisterValue::String(text)) = arguments.first() else {
+            return Err(InterpreterError::InvalidViewArgument);
+        };
+        return Ok(Some(RegisterValue::View(BasicView::text(text.clone()))));
+    }
+    if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
+        && class_name == VIEW_FACTORY_CLASS
+    {
+        match method_name {
+            "button" => {
+                let Some(RegisterValue::String(text)) = arguments.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                return Ok(Some(RegisterValue::View(BasicView::Button {
+                    text: text.clone(),
+                })));
+            }
+            "image" => {
+                let Some(RegisterValue::String(system_name)) = arguments.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                return Ok(Some(RegisterValue::View(BasicView::Image {
+                    system_name: system_name.clone(),
+                })));
+            }
+            "column" => return Ok(Some(RegisterValue::View(BasicView::column()))),
+            "row" => return Ok(Some(RegisterValue::View(BasicView::row()))),
+            "scroll" => {
+                let Some(RegisterValue::View(child)) = arguments.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                return Ok(Some(RegisterValue::View(BasicView::Scroll {
+                    child: Box::new(child.clone()),
+                    padding: 0,
+                })));
+            }
+            _ => {}
+        }
+    }
+    if opcode == OP_INVOKE_VIRTUAL || opcode == OP_INVOKE_VIRTUAL_RANGE {
+        match method_name {
+            "setContentView" => {
+                let Some(RegisterValue::View(view)) = arguments.get(1) else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                *root_view = Some(view.clone());
+                return Ok(None);
+            }
+            "addView" => {
+                let Some(RegisterValue::View(parent)) = arguments.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let Some(RegisterValue::View(child)) = arguments.get(1) else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let mut parent = parent.clone();
+                if !parent.append_child(child.clone()) {
+                    return Err(InterpreterError::InvalidViewArgument);
+                }
+                if let Some(parent_register) = argument_registers.first() {
+                    set_register(
+                        registers,
+                        usize::from(*parent_register),
+                        RegisterValue::View(parent.clone()),
+                    )?;
+                }
+                return Ok(Some(RegisterValue::View(parent)));
+            }
+            "setText" => {
+                let Some(receiver_register) = argument_registers.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let Some(value) = arguments.get(1) else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let text = match value {
+                    RegisterValue::String(text) => text.clone(),
+                    RegisterValue::Int(resource_id) => format!("resource#{resource_id}"),
+                    _ => return Err(InterpreterError::InvalidViewArgument),
+                };
+                let current = get_register(registers, usize::from(*receiver_register))?;
+                let updated = match current {
+                    RegisterValue::View(BasicView::Text { .. }) => {
+                        RegisterValue::View(BasicView::Text { text })
+                    }
+                    RegisterValue::View(BasicView::Button { .. }) => {
+                        RegisterValue::View(BasicView::Button { text })
+                    }
+                    _ => return Err(InterpreterError::InvalidViewArgument),
+                };
+                set_register(registers, usize::from(*receiver_register), updated)?;
+                return Ok(None);
+            }
+            "setOrientation" => {
+                let Some(receiver_register) = argument_registers.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let Some(RegisterValue::Int(orientation)) = arguments.get(1) else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let current = get_register(registers, usize::from(*receiver_register))?;
+                let updated = match current {
+                    RegisterValue::View(BasicView::Column {
+                        children,
+                        spacing,
+                        padding,
+                    }) if *orientation == 0 => RegisterValue::View(BasicView::Row {
+                        children,
+                        spacing,
+                        padding,
+                    }),
+                    RegisterValue::View(BasicView::Row {
+                        children,
+                        spacing,
+                        padding,
+                    }) if *orientation != 0 => RegisterValue::View(BasicView::Column {
+                        children,
+                        spacing,
+                        padding,
+                    }),
+                    current => current,
+                };
+                set_register(registers, usize::from(*receiver_register), updated)?;
+                return Ok(None);
+            }
+            "setImageResource" => {
+                let Some(receiver_register) = argument_registers.first() else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                let Some(RegisterValue::Int(resource_id)) = arguments.get(1) else {
+                    return Err(InterpreterError::InvalidViewArgument);
+                };
+                set_register(
+                    registers,
+                    usize::from(*receiver_register),
+                    RegisterValue::View(BasicView::Image {
+                        system_name: format!("resource#{resource_id}"),
+                    }),
+                )?;
+                return Ok(None);
+            }
+            _ => {}
+        }
+    }
+    if (opcode == OP_INVOKE_DIRECT
+        || opcode == OP_INVOKE_SUPER
+        || opcode == OP_INVOKE_DIRECT_RANGE
+        || opcode == OP_INVOKE_SUPER_RANGE)
+        && method_name == "<init>"
+    {
+        return Ok(None);
+    }
+    if opcode == OP_INVOKE_SUPER || opcode == OP_INVOKE_SUPER_RANGE {
+        return Ok(None);
+    }
+    if class_name.contains("androidx/compose") || method_name == "setContent" {
+        *root_view = Some(BasicView::diagnostic(
+            "Compose Activity",
+            "检测到 Jetpack Compose UI。Compose Runtime 和布局树桥接仍在开发中。",
+        ));
+        return Ok(Some(RegisterValue::Object));
+    }
+    if matches!(
+        opcode,
+        OP_INVOKE_DIRECT
+            | OP_INVOKE_SUPER
+            | OP_INVOKE_STATIC
+            | OP_INVOKE_VIRTUAL
+            | OP_INVOKE_VIRTUAL_RANGE
+            | OP_INVOKE_SUPER_RANGE
+            | OP_INVOKE_DIRECT_RANGE
+            | OP_INVOKE_STATIC_RANGE
+            | OP_INVOKE_INTERFACE_RANGE
+    ) {
+        return Ok(Some(RegisterValue::Object));
+    }
+    Err(InterpreterError::UnsupportedMethod {
+        class_name: class_name.to_string(),
+        method_name: method_name.to_string(),
+        opcode,
+    })
+}
+
+fn get_register(
+    registers: &[RegisterValue],
+    index: usize,
+) -> Result<RegisterValue, InterpreterError> {
+    registers
+        .get(index)
+        .cloned()
+        .ok_or(InterpreterError::InvalidRegister)
+}
+
+fn set_register(
+    registers: &mut [RegisterValue],
+    index: usize,
+    value: RegisterValue,
+) -> Result<(), InterpreterError> {
+    let register = registers
+        .get_mut(index)
+        .ok_or(InterpreterError::InvalidRegister)?;
+    *register = value;
+    Ok(())
+}
+
+fn copy_register(
+    registers: &mut [RegisterValue],
+    destination: usize,
+    source: usize,
+) -> Result<(), InterpreterError> {
+    let value = registers
+        .get(source)
+        .cloned()
+        .ok_or(InterpreterError::InvalidRegister)?;
+    set_register(registers, destination, value)
+}
+
+fn branch_target(
+    program_counter: usize,
+    offset: i32,
+    instruction_count: usize,
+) -> Result<usize, InterpreterError> {
+    let target = (program_counter as i64)
+        .checked_add(i64::from(offset))
+        .ok_or(InterpreterError::InvalidInstruction)?;
+    if target < 0 || target >= instruction_count as i64 {
+        return Err(InterpreterError::InvalidInstruction);
+    }
+    usize::try_from(target).map_err(|_| InterpreterError::InvalidInstruction)
+}

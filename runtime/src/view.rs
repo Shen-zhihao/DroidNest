@@ -1,0 +1,80 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum BasicView {
+    Text {
+        text: String,
+    },
+    Diagnostic {
+        title: String,
+        detail: String,
+    },
+    Button {
+        text: String,
+    },
+    Image {
+        system_name: String,
+    },
+    Column {
+        children: Vec<BasicView>,
+        spacing: u32,
+        padding: u32,
+    },
+    Row {
+        children: Vec<BasicView>,
+        spacing: u32,
+        padding: u32,
+    },
+    Scroll {
+        child: Box<BasicView>,
+        padding: u32,
+    },
+    Spacer {
+        width: u32,
+        height: u32,
+    },
+}
+
+impl BasicView {
+    pub fn text(value: impl Into<String>) -> Self {
+        Self::Text { text: value.into() }
+    }
+
+    pub fn diagnostic(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::Diagnostic {
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn column() -> Self {
+        Self::Column {
+            children: Vec::new(),
+            spacing: 12,
+            padding: 20,
+        }
+    }
+
+    pub fn row() -> Self {
+        Self::Row {
+            children: Vec::new(),
+            spacing: 12,
+            padding: 20,
+        }
+    }
+
+    pub fn append_child(&mut self, child: BasicView) -> bool {
+        match self {
+            Self::Column { children, .. } | Self::Row { children, .. } => {
+                children.push(child);
+                true
+            }
+            Self::Scroll { child: current, .. } => {
+                **current = child;
+                true
+            }
+            _ => false,
+        }
+    }
+}

@@ -2,9 +2,25 @@
 name = "droidnest-runtime"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+rust-version = "1.88"
+license-file = "../LICENSE"
 description = "The platform-independent runtime core for DroidNest"
+repository = "https://github.com/Shen-zhihao/DroidNest"
+documentation = "https://docs.rs/droidnest-runtime"
+readme = "README.md"
+keywords = ["android", "macos", "apk", "dex", "compatibility"]
+categories = ["emulators", "os"]
 
 [lib]
 name = "droidnest_runtime"
 path = "src/lib.rs"
+
+[[bin]]
+name = "droidnest-runtime"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

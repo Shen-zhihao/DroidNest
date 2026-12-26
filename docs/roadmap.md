@@ -10,17 +10,18 @@
 
 ## Milestone 1
 
-- [ ] Add the Rust workspace
-- [ ] Read APK ZIP metadata without executing app code
-- [ ] Show package name, version, ABI, and requested permissions
-- [ ] Define the host-to-runtime message protocol
+- [x] Add the Rust workspace
+- [x] Read APK ZIP metadata without executing app code
+- [x] Show package name, version, ABI, and requested permissions
+- [x] Define the host-to-runtime message protocol
 
 ## Milestone 2
 
-- [ ] Start a minimal Android runtime process
-- [ ] Load a simple DEX application
-- [ ] Implement one Activity and basic View rendering
-- [ ] Render a surface in a resizable macOS window
+- [x] Start an inspection-only runtime process session
+- [x] Read a simple DEX class and load its launch Activity entry metadata
+- [x] Simulate one Activity lifecycle through the runtime session
+- [x] Interpret a minimal DEX entry method and create a basic View model
+- [x] Render the basic View model in a resizable macOS window
 
 ## Milestone 3
 

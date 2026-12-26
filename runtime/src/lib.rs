@@ -1,45 +1,36 @@
 //! Platform-independent primitives for the DroidNest runtime.
 //!
-//! The macOS host currently has a Swift implementation of the import shell.
-//! This crate is the seam for moving package inspection and runtime state into
-//! Rust without making the host window layer depend on Rust GUI abstractions.
+//! The macOS host inspects APK packages through this crate. It does not depend
+//! on AppKit, SwiftUI, or macOS window types.
 
-use std::path::Path;
+mod activity;
+mod apk;
+mod axml;
+mod dex;
+mod interpreter;
+mod manifest;
+mod package;
+pub mod protocol;
+mod view;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PackageKind {
-    Apk,
-    Apks,
-    Apkm,
-    Xapk,
-}
+use serde::{Deserialize, Serialize};
 
-impl PackageKind {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "apk" => Some(Self::Apk),
-            "apks" => Some(Self::Apks),
-            "apkm" => Some(Self::Apkm),
-            "xapk" => Some(Self::Xapk),
-            _ => None,
-        }
-    }
-}
+pub use activity::{
+    ActivityLifecycle, ActivityLifecycleError, ActivityLoadError, ActivityState, LoadedActivity,
+    load_apk_activity,
+};
+pub use apk::{InspectionError, inspect_apk};
+pub use dex::{DexClass, DexCode, DexError, DexFile, DexMethod, DexMethodReference};
+pub use interpreter::{ActivityExecution, InterpreterError, interpret_activity_on_create};
+pub use package::PackageKind;
+pub use view::BasicView;
 
-#[cfg(test)]
-mod tests {
-    use super::{PackageKind, Path};
-
-    #[test]
-    fn recognizes_supported_package_extensions() {
-        assert_eq!(
-            PackageKind::from_path(Path::new("demo.apk")),
-            Some(PackageKind::Apk)
-        );
-        assert_eq!(
-            PackageKind::from_path(Path::new("demo.APKM")),
-            Some(PackageKind::Apkm)
-        );
-        assert_eq!(PackageKind::from_path(Path::new("demo.zip")), None);
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkInfo {
+    pub package_name: String,
+    pub version_code: Option<i64>,
+    pub version_name: Option<String>,
+    pub abis: Vec<String>,
+    pub permissions: Vec<String>,
 }

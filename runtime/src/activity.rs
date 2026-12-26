@@ -1,0 +1,246 @@
+use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use zip::ZipArchive;
+use zip::result::ZipError;
+
+use crate::apk::{InspectionError, open_apk_archive, read_manifest};
+use crate::dex::DexFile;
+use crate::manifest::{ManifestError, parse_manifest};
+
+const MAX_DEX_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedActivity {
+    pub class_name: String,
+    pub dex_version: String,
+    pub declared_method_count: u32,
+    pub on_create_code_units: Option<u32>,
+    pub dex: DexFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivityLoadError {
+    Package(InspectionError),
+    LaunchActivityMissing,
+    DexMissing,
+    DexTooLarge,
+    DexUnreadable,
+    DexInvalid(String),
+    ActivityClassMissing(String),
+}
+
+impl ActivityLoadError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Package(error) => error.code(),
+            Self::LaunchActivityMissing => "launch_activity_missing",
+            Self::DexMissing => "dex_missing",
+            Self::DexTooLarge => "dex_too_large",
+            Self::DexUnreadable => "dex_unreadable",
+            Self::DexInvalid(_) => "dex_invalid",
+            Self::ActivityClassMissing(_) => "activity_class_missing",
+        }
+    }
+}
+
+impl fmt::Display for ActivityLoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Package(error) => write!(formatter, "{error}"),
+            Self::LaunchActivityMissing => {
+                write!(formatter, "AndroidManifest.xml has no launchable Activity")
+            }
+            Self::DexMissing => write!(formatter, "classes.dex is missing from the APK"),
+            Self::DexTooLarge => write!(formatter, "classes.dex exceeds the size limit"),
+            Self::DexUnreadable => write!(formatter, "classes.dex could not be read"),
+            Self::DexInvalid(detail) => write!(formatter, "classes.dex is invalid: {detail}"),
+            Self::ActivityClassMissing(class_name) => {
+                write!(
+                    formatter,
+                    "Activity class is missing from classes.dex: {class_name}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ActivityLoadError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityState {
+    Loaded,
+    Created,
+    Started,
+    Resumed,
+    Paused,
+    Stopped,
+    Destroyed,
+}
+
+impl ActivityState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Created => "created",
+            Self::Started => "started",
+            Self::Resumed => "resumed",
+            Self::Paused => "paused",
+            Self::Stopped => "stopped",
+            Self::Destroyed => "destroyed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivityLifecycleError {
+    StartFrom(ActivityState),
+    StopFrom(ActivityState),
+}
+
+impl ActivityLifecycleError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::StartFrom(ActivityState::Resumed) => "activity_already_started",
+            Self::StartFrom(_) => "activity_cannot_start",
+            Self::StopFrom(ActivityState::Loaded) => "activity_not_running",
+            Self::StopFrom(ActivityState::Destroyed) => "activity_destroyed",
+            Self::StopFrom(_) => "activity_cannot_stop",
+        }
+    }
+}
+
+impl fmt::Display for ActivityLifecycleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StartFrom(state) => {
+                write!(formatter, "cannot start Activity from {}", state.as_str())
+            }
+            Self::StopFrom(state) => {
+                write!(formatter, "cannot stop Activity from {}", state.as_str())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ActivityLifecycleError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityLifecycle {
+    class_name: String,
+    state: ActivityState,
+}
+
+impl ActivityLifecycle {
+    pub fn new(class_name: impl Into<String>) -> Self {
+        Self {
+            class_name: class_name.into(),
+            state: ActivityState::Loaded,
+        }
+    }
+
+    pub fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub fn state(&self) -> ActivityState {
+        self.state
+    }
+
+    pub fn start(&mut self) -> Result<Vec<ActivityState>, ActivityLifecycleError> {
+        if self.state != ActivityState::Loaded {
+            return Err(ActivityLifecycleError::StartFrom(self.state));
+        }
+        self.state = ActivityState::Resumed;
+        Ok(vec![
+            ActivityState::Created,
+            ActivityState::Started,
+            ActivityState::Resumed,
+        ])
+    }
+
+    pub fn stop(&mut self) -> Result<Vec<ActivityState>, ActivityLifecycleError> {
+        if self.state != ActivityState::Resumed {
+            return Err(ActivityLifecycleError::StopFrom(self.state));
+        }
+        self.state = ActivityState::Destroyed;
+        Ok(vec![
+            ActivityState::Paused,
+            ActivityState::Stopped,
+            ActivityState::Destroyed,
+        ])
+    }
+
+    pub fn shutdown(&mut self) -> Vec<ActivityState> {
+        match self.state {
+            ActivityState::Loaded => {
+                self.state = ActivityState::Destroyed;
+                vec![ActivityState::Destroyed]
+            }
+            ActivityState::Created | ActivityState::Started => {
+                self.state = ActivityState::Destroyed;
+                vec![ActivityState::Destroyed]
+            }
+            ActivityState::Resumed => self.stop().unwrap_or_default(),
+            ActivityState::Paused | ActivityState::Stopped | ActivityState::Destroyed => Vec::new(),
+        }
+    }
+}
+
+pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadError> {
+    let mut archive = open_apk_archive(path).map_err(ActivityLoadError::Package)?;
+    let manifest_bytes = read_manifest(&mut archive).map_err(ActivityLoadError::Package)?;
+    let manifest = parse_manifest(&manifest_bytes).map_err(|error| {
+        ActivityLoadError::Package(match error {
+            ManifestError::Invalid(detail) => InspectionError::ManifestInvalid(detail),
+            ManifestError::PackageNameMissing => InspectionError::PackageNameMissing,
+        })
+    })?;
+    let class_name = manifest
+        .launch_activity
+        .ok_or(ActivityLoadError::LaunchActivityMissing)?;
+    let descriptor = format!("L{};", class_name.replace('.', "/"));
+    let dex_bytes = read_dex(&mut archive)?;
+    let dex = DexFile::parse(&dex_bytes)
+        .map_err(|error| ActivityLoadError::DexInvalid(error.to_string()))?;
+    let class = dex
+        .find_class(&descriptor)
+        .ok_or_else(|| ActivityLoadError::ActivityClassMissing(class_name.clone()))?;
+    let dex_version = dex.version.clone();
+    let declared_method_count = class.methods.len() as u32;
+    let on_create_code_units = class
+        .find_method("onCreate")
+        .and_then(|method| method.code.as_ref())
+        .map(|code| code.instructions.len() as u32);
+
+    Ok(LoadedActivity {
+        class_name,
+        dex_version,
+        declared_method_count,
+        on_create_code_units,
+        dex,
+    })
+}
+
+fn read_dex(archive: &mut ZipArchive<File>) -> Result<Vec<u8>, ActivityLoadError> {
+    let mut dex_entry = match archive.by_name("classes.dex") {
+        Ok(entry) => entry,
+        Err(ZipError::FileNotFound) => return Err(ActivityLoadError::DexMissing),
+        Err(ZipError::Io(_)) | Err(_) => return Err(ActivityLoadError::DexUnreadable),
+    };
+    if dex_entry.size() > MAX_DEX_BYTES as u64 {
+        return Err(ActivityLoadError::DexTooLarge);
+    }
+    let mut dex_bytes = Vec::with_capacity(dex_entry.size() as usize);
+    dex_entry
+        .by_ref()
+        .take((MAX_DEX_BYTES as u64) + 1)
+        .read_to_end(&mut dex_bytes)
+        .map_err(|_| ActivityLoadError::DexUnreadable)?;
+    if dex_bytes.len() > MAX_DEX_BYTES {
+        return Err(ActivityLoadError::DexTooLarge);
+    }
+    Ok(dex_bytes)
+}

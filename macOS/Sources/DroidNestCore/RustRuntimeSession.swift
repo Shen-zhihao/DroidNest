@@ -1,0 +1,412 @@
+import Foundation
+
+public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
+  case runtimeUnavailable
+  case runtimeFailed
+  case invalidResponse
+  case rejected(code: String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .runtimeUnavailable:
+      return "运行时组件不可用，请重新构建应用。"
+    case .runtimeFailed:
+      return "运行时进程启动失败。"
+    case .invalidResponse:
+      return "运行时启动响应无效。"
+    case .rejected(let code):
+      switch code {
+      case "package_not_found":
+        return "找不到所选安装包，它可能已被移动或删除。"
+      case "not_regular_file":
+        return "所选路径不是有效的 APK 文件。"
+      case "manifest_missing":
+        return "安装包中缺少 AndroidManifest.xml。"
+      case "manifest_invalid":
+        return "AndroidManifest.xml 无法解析，安装包可能已损坏。"
+      case "package_name_missing":
+        return "AndroidManifest.xml 中没有声明包名。"
+      case "launch_activity_missing":
+        return "安装包中没有可启动的 Activity。"
+      case "dex_missing":
+        return "安装包中缺少 classes.dex。"
+      case "dex_too_large":
+        return "classes.dex 过大，无法加载。"
+      case "dex_unreadable":
+        return "无法读取安装包中的 classes.dex。"
+      case "dex_invalid":
+        return "classes.dex 格式无效，无法加载。"
+      case "activity_class_missing":
+        return "启动 Activity 不在 classes.dex 中。"
+      case "activity_not_running":
+        return "Activity 当前没有运行。"
+      case "unsupported_opcode", "unsupported_method", "invalid_view_argument", "view_missing":
+        return "当前 APK 使用了尚未支持的界面指令。"
+      default:
+        return "无法启动该安装包。"
+      }
+    }
+  }
+}
+
+public enum RuntimeActivityState: String, Codable, Equatable, Sendable {
+  case loaded
+  case created
+  case started
+  case resumed
+  case paused
+  case stopped
+  case destroyed
+}
+
+public struct RuntimeActivityInfo: Codable, Equatable, Sendable {
+  public let className: String
+  public let dexVersion: String
+  public let declaredMethodCount: UInt32
+  public let onCreateCodeUnits: UInt32?
+
+  public init(
+    className: String,
+    dexVersion: String,
+    declaredMethodCount: UInt32,
+    onCreateCodeUnits: UInt32?
+  ) {
+    self.className = className
+    self.dexVersion = dexVersion
+    self.declaredMethodCount = declaredMethodCount
+    self.onCreateCodeUnits = onCreateCodeUnits
+  }
+}
+
+public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
+  case text(String)
+  case diagnostic(title: String, detail: String)
+  case button(String)
+  case image(String)
+  case column(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
+  case row(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
+  case scroll(child: RuntimeViewNode, padding: UInt32)
+  case spacer(width: UInt32, height: UInt32)
+
+  private enum CodingKeys: String, CodingKey {
+    case type
+    case text
+    case title
+    case detail
+    case systemName
+    case children
+    case spacing
+    case padding
+    case child
+    case width
+    case height
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    switch try container.decode(String.self, forKey: .type) {
+    case "text":
+      self = .text(try container.decode(String.self, forKey: .text))
+    case "diagnostic":
+      self = .diagnostic(
+        title: try container.decode(String.self, forKey: .title),
+        detail: try container.decode(String.self, forKey: .detail)
+      )
+    case "button":
+      self = .button(try container.decode(String.self, forKey: .text))
+    case "image":
+      self = .image(try container.decode(String.self, forKey: .systemName))
+    case "column":
+      self = .column(
+        children: try container.decode([RuntimeViewNode].self, forKey: .children),
+        spacing: try container.decodeIfPresent(UInt32.self, forKey: .spacing) ?? 0,
+        padding: try container.decodeIfPresent(UInt32.self, forKey: .padding) ?? 0
+      )
+    case "row":
+      self = .row(
+        children: try container.decode([RuntimeViewNode].self, forKey: .children),
+        spacing: try container.decodeIfPresent(UInt32.self, forKey: .spacing) ?? 0,
+        padding: try container.decodeIfPresent(UInt32.self, forKey: .padding) ?? 0
+      )
+    case "scroll":
+      self = .scroll(
+        child: try container.decode(RuntimeViewNode.self, forKey: .child),
+        padding: try container.decodeIfPresent(UInt32.self, forKey: .padding) ?? 0
+      )
+    case "spacer":
+      self = .spacer(
+        width: try container.decodeIfPresent(UInt32.self, forKey: .width) ?? 0,
+        height: try container.decodeIfPresent(UInt32.self, forKey: .height) ?? 0
+      )
+    default:
+      throw DecodingError.dataCorruptedError(
+        forKey: .type,
+        in: container,
+        debugDescription: "unsupported runtime View type"
+      )
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .text(let text):
+      try container.encode("text", forKey: .type)
+      try container.encode(text, forKey: .text)
+    case .diagnostic(let title, let detail):
+      try container.encode("diagnostic", forKey: .type)
+      try container.encode(title, forKey: .title)
+      try container.encode(detail, forKey: .detail)
+    case .button(let text):
+      try container.encode("button", forKey: .type)
+      try container.encode(text, forKey: .text)
+    case .image(let systemName):
+      try container.encode("image", forKey: .type)
+      try container.encode(systemName, forKey: .systemName)
+    case .column(let children, let spacing, let padding):
+      try container.encode("column", forKey: .type)
+      try container.encode(children, forKey: .children)
+      try container.encode(spacing, forKey: .spacing)
+      try container.encode(padding, forKey: .padding)
+    case .row(let children, let spacing, let padding):
+      try container.encode("row", forKey: .type)
+      try container.encode(children, forKey: .children)
+      try container.encode(spacing, forKey: .spacing)
+      try container.encode(padding, forKey: .padding)
+    case .scroll(let child, let padding):
+      try container.encode("scroll", forKey: .type)
+      try container.encode(child, forKey: .child)
+      try container.encode(padding, forKey: .padding)
+    case .spacer(let width, let height):
+      try container.encode("spacer", forKey: .type)
+      try container.encode(width, forKey: .width)
+      try container.encode(height, forKey: .height)
+    }
+  }
+}
+
+public struct RustRuntimeSessionInfo: Codable, Equatable, Sendable {
+  public let packageInfo: ApkPackageInfo
+  public let activity: RuntimeActivityInfo
+  public let rootView: RuntimeViewNode
+
+  public init(
+    packageInfo: ApkPackageInfo,
+    activity: RuntimeActivityInfo,
+    rootView: RuntimeViewNode
+  ) {
+    self.packageInfo = packageInfo
+    self.activity = activity
+    self.rootView = rootView
+  }
+}
+
+@MainActor
+public final class RustRuntimeSession {
+  public typealias RuntimeResolver = @Sendable () -> URL?
+
+  private let resolveRuntime: RuntimeResolver
+  private var process: Process?
+  private var inputPipe: Pipe?
+  private var outputPipe: Pipe?
+
+  public private(set) var activityState: RuntimeActivityState?
+  public private(set) var activityView: RuntimeViewNode?
+
+  public init(runtimeURL: URL) {
+    self.resolveRuntime = { runtimeURL }
+  }
+
+  public init(locator: RuntimeExecutableLocator = RuntimeExecutableLocator()) {
+    self.resolveRuntime = { locator.locate() }
+  }
+
+  public var isRunning: Bool {
+    process?.isRunning == true
+  }
+
+  public func start(apkURL: URL) throws -> RustRuntimeSessionInfo {
+    stop()
+
+    guard let runtimeURL = resolveRuntime() else {
+      throw RustRuntimeSessionError.runtimeUnavailable
+    }
+
+    let inputPipe = Pipe()
+    let outputPipe = Pipe()
+    let process = Process()
+    process.executableURL = runtimeURL
+    process.arguments = ["session", apkURL.path]
+    process.standardInput = inputPipe
+    process.standardOutput = outputPipe
+    process.standardError = FileHandle.nullDevice
+
+    do {
+      try process.run()
+    } catch {
+      throw RustRuntimeSessionError.runtimeUnavailable
+    }
+
+    self.process = process
+    self.inputPipe = inputPipe
+    self.outputPipe = outputPipe
+
+    do {
+      let event = try readEvent(from: outputPipe.fileHandleForReading)
+      guard event.event == "ready" else {
+        if event.event == "error" {
+          throw RustRuntimeSessionError.rejected(code: event.error?.code ?? "unknown")
+        }
+        throw RustRuntimeSessionError.invalidResponse
+      }
+      guard let sessionData = event.data,
+        sessionData.package.packageName.isEmpty == false,
+        sessionData.activity.className.isEmpty == false
+      else {
+        throw RustRuntimeSessionError.invalidResponse
+      }
+      activityState = .loaded
+      activityView = nil
+      try sendCommand("start_activity")
+      let expectedStates = [
+        RuntimeActivityState.created,
+        RuntimeActivityState.started,
+        RuntimeActivityState.resumed,
+      ]
+      var expectedStateIndex = 0
+      while expectedStateIndex < expectedStates.count {
+        let activityEvent = try readEvent(from: outputPipe.fileHandleForReading)
+        if activityEvent.event == "view" {
+          guard let view = activityEvent.view else {
+            throw RustRuntimeSessionError.invalidResponse
+          }
+          activityView = view
+          continue
+        }
+        let expectedState = expectedStates[expectedStateIndex]
+        guard activityEvent.event == "activity",
+          let activity = activityEvent.activity,
+          activity.className == sessionData.activity.className,
+          let state = RuntimeActivityState(rawValue: activity.state),
+          state == expectedState
+        else {
+          if activityEvent.event == "error" {
+            throw RustRuntimeSessionError.rejected(code: activityEvent.error?.code ?? "unknown")
+          }
+          throw RustRuntimeSessionError.invalidResponse
+        }
+        activityState = state
+        expectedStateIndex += 1
+      }
+      guard let rootView = activityView else {
+        throw RustRuntimeSessionError.invalidResponse
+      }
+      return RustRuntimeSessionInfo(
+        packageInfo: sessionData.package,
+        activity: sessionData.activity,
+        rootView: rootView
+      )
+    } catch let error as RustRuntimeSessionError {
+      terminateProcess()
+      throw error
+    } catch {
+      terminateProcess()
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+  }
+
+  public func stop() {
+    guard let process else {
+      activityState = nil
+      clearResources()
+      return
+    }
+
+    if process.isRunning {
+      let shutdown = Data("{\"command\":\"shutdown\"}\n".utf8)
+      try? inputPipe?.fileHandleForWriting.write(contentsOf: shutdown)
+      process.waitUntilExit()
+    }
+    activityState = nil
+    clearResources()
+  }
+
+  deinit {
+    if let process, process.isRunning {
+      process.terminate()
+    }
+  }
+
+  private func readEvent(from handle: FileHandle) throws -> RuntimeSessionEventEnvelope {
+    var response = Data()
+    while response.count <= 1_048_576 {
+      guard let chunk = try handle.read(upToCount: 1), chunk.isEmpty == false else {
+        throw RustRuntimeSessionError.runtimeFailed
+      }
+      if chunk.first == 0x0A {
+        break
+      }
+      response.append(chunk)
+    }
+    guard response.isEmpty == false, response.count <= 1_048_576 else {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+    do {
+      return try JSONDecoder().decode(RuntimeSessionEventEnvelope.self, from: response)
+    } catch {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+  }
+
+  private func sendCommand(_ command: String) throws {
+    let request = Data("{\"command\":\"\(command)\"}\n".utf8)
+    do {
+      guard let inputPipe else {
+        throw RustRuntimeSessionError.runtimeFailed
+      }
+      try inputPipe.fileHandleForWriting.write(contentsOf: request)
+    } catch {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+  }
+
+  private func terminateProcess() {
+    if let process, process.isRunning {
+      process.terminate()
+      process.waitUntilExit()
+    }
+    clearResources()
+  }
+
+  private func clearResources() {
+    activityState = nil
+    activityView = nil
+    try? inputPipe?.fileHandleForWriting.close()
+    try? outputPipe?.fileHandleForReading.close()
+    inputPipe = nil
+    outputPipe = nil
+    process = nil
+  }
+}
+
+private struct RuntimeSessionEventEnvelope: Decodable {
+  let event: String
+  let data: RuntimeSessionDataEnvelope?
+  let activity: RuntimeActivityStateEnvelope?
+  let view: RuntimeViewNode?
+  let error: RuntimeSessionErrorEnvelope?
+}
+
+private struct RuntimeSessionDataEnvelope: Decodable {
+  let package: ApkPackageInfo
+  let activity: RuntimeActivityInfo
+}
+
+private struct RuntimeActivityStateEnvelope: Decodable {
+  let className: String
+  let state: String
+}
+
+private struct RuntimeSessionErrorEnvelope: Decodable {
+  let code: String
+}

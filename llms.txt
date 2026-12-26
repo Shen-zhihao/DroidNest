@@ -1,0 +1,50 @@
+# DroidNest
+
+> DroidNest is a source-available macOS Android compatibility layer that imports selected APKs, reads package and DEX metadata, starts a bounded runtime session, and renders a small basic View model in a native macOS window.
+
+## Repository
+
+- [Project repository](https://github.com/Shen-zhihao/DroidNest)
+- [README](https://github.com/Shen-zhihao/DroidNest/blob/main/README.md)
+- [Agent guide](https://github.com/Shen-zhihao/DroidNest/blob/main/AGENTS.md)
+- [Contributing guide](https://github.com/Shen-zhihao/DroidNest/blob/main/CONTRIBUTING.md)
+- [Security policy](https://github.com/Shen-zhihao/DroidNest/blob/main/SECURITY.md)
+
+## Architecture and protocol
+
+- [Architecture](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/architecture.md)
+- [Runtime protocol](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/runtime-protocol.md)
+- [Roadmap](https://github.com/Shen-zhihao/DroidNest/blob/main/docs/roadmap.md)
+- [Rust runtime README](https://github.com/Shen-zhihao/DroidNest/blob/main/runtime/README.md)
+
+## Code map
+
+- `macOS/` is the SwiftUI host and native window layer.
+- `macOS/Sources/DroidNestCore/` is the host-side import, runtime process, and protocol layer.
+- `macOS/Sources/DroidNestCore/ApkArtifactStore.swift` persists installed APK records under Application Support.
+- `macOS/Sources/DroidNest/DroidNestAppDelegate.swift` handles APK URLs opened from Finder and other Launch Services clients.
+- `macOS/Sources/DroidNest/MenuBarContentView.swift` exposes installed applications through the menu bar.
+- `runtime/src/apk.rs` opens APK ZIP archives and reads package metadata.
+- `runtime/src/axml.rs` parses compiled Android binary XML.
+- `runtime/src/manifest.rs` resolves package fields, permissions, and the MAIN/LAUNCHER Activity.
+- `runtime/src/dex.rs` reads DEX headers, tables, class data, methods, and code items.
+- `runtime/src/interpreter.rs` runs the supported minimal DEX instruction subset.
+- `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
+- `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.
+
+## Quick start
+
+```bash
+cd runtime && cargo test
+cd ../macOS && swift test
+```
+
+The runtime helper commands are `droidnest-runtime inspect <apk-path>` and `droidnest-runtime session <apk-path>`. The packaged app declares `.apk` document association and bundles the helper under `Contents/Helpers`.
+
+## Current limits
+
+DroidNest currently targets the first `classes.dex`, Apple Silicon, and a small instruction and View subset. General ART execution, Multi-dex, Android resource inflation, native libraries, input dispatch, and broad APK compatibility remain future work.
+
+## License
+
+DroidNest uses the custom MIT + NO CLAUDE License, MITNC-1.0, in `LICENSE`. It is source-available and has explicit exclusions for Anthropic and related Claude systems.

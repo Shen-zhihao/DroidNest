@@ -1,0 +1,147 @@
+# Host-to-runtime protocol
+
+The macOS host communicates with the Rust runtime through the `droidnest-runtime` executable. Inspection and the initial process session never execute APK code.
+
+## Command
+
+```text
+droidnest-runtime inspect <apk-path>
+droidnest-runtime session <apk-path>
+```
+
+- `inspect` writes exactly one JSON object to stdout.
+- `--help` and `--version` print plain text and exit with code `0`.
+- The host ignores stderr and maps the stable `error.code` value to a localized message.
+
+## Response envelope
+
+Success (exit code `0`):
+
+```json
+{
+  "ok": true,
+  "data": {
+    "packageName": "com.example.notes",
+    "versionCode": 42,
+    "versionName": "1.2.3",
+    "abis": ["arm64-v8a", "x86_64"],
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.CAMERA"
+    ]
+  }
+}
+```
+
+Failure (exit code `1` for inspection errors, `2` for invalid arguments):
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "manifest_invalid",
+    "message": "AndroidManifest.xml is invalid: ..."
+  }
+}
+```
+
+`data` appears only when `ok` is `true`; `error` appears only when `ok` is `false`. Optional manifest fields are always present in `data` and are `null` when absent.
+
+## Runtime session
+
+```text
+droidnest-runtime session <apk-path>
+```
+
+The session command inspects the APK, reads the first `classes.dex`, resolves the MAIN/LAUNCHER Activity class, emits one `ready` event, and keeps the runtime process alive until it receives a JSON line on stdin. The host then sends `start_activity`. The runtime interprets the supported `onCreate` instruction subset, emits the Activity state `created`, emits one `view` event, and then emits `started` and `resumed`.
+
+Ready event:
+
+```json
+{
+  "event": "ready",
+  "data": {
+    "package": {
+      "packageName": "com.example.notes",
+      "versionCode": 42,
+      "versionName": "1.2.3",
+      "abis": ["arm64-v8a"],
+      "permissions": []
+    },
+    "activity": {
+      "className": "com.example.notes.MainActivity",
+      "dexVersion": "035",
+      "declaredMethodCount": 3,
+      "onCreateCodeUnits": 12
+    }
+  }
+}
+```
+
+Activity event:
+
+```json
+{"event":"activity","activity":{"className":"com.example.notes.MainActivity","state":"resumed"}}
+```
+
+Basic View event:
+
+```json
+{"event":"view","view":{"type":"text","text":"Hello from DroidNest"}}
+```
+
+The supported lifecycle commands are `{"command":"start_activity"}`, `{"command":"stop_activity"}`, and `{"command":"shutdown"}`. `stop_activity` emits `paused`, `stopped`, and `destroyed`. `shutdown` performs the same cleanup when the Activity is running, then emits the `stopped` event and exits with code `0`.
+
+Stopped event:
+
+```json
+{"event":"stopped"}
+```
+
+The session loads DEX metadata and code items into Rust data structures, interprets a small `onCreate` instruction subset, builds a serializable View tree, and simulates the Activity lifecycle. The supported subset includes register moves such as `move-object/from16`, constants, `const-class`, object allocation placeholders, casts, static field placeholders, range and non-range invokes, and simple branches. The View bridge creates Text, Button, Image, Column, Row, Scroll, and Spacer nodes. `ViewGroup.addView` appends children to Column and Row nodes, and `Activity.setContentView` assigns the root. Invalid or unsupported instructions produce an `error` event and leave the session running.
+
+Session-only error codes are `unsupported_command` for an unknown JSON command, `invalid_request` for malformed JSON, `input_error` when stdin cannot be read, `launch_activity_missing` when the manifest has no Activity, `dex_missing` when `classes.dex` is absent, `dex_too_large` when it exceeds 256 MiB, `dex_unreadable` when the entry cannot be read, `dex_invalid` when the DEX structure is invalid, `activity_class_missing` when the manifest class is absent from the DEX, `unsupported_opcode` for an instruction outside the subset, `unsupported_method` for an unknown bridge target, and `view_missing` when `onCreate` produces no root View. These events do not use the `ok` response envelope.
+
+## Data fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `packageName` | string | Required `package` attribute of the `<manifest>` element. |
+| `versionCode` | integer or `null` | `android:versionCode` integer from `<manifest>`. |
+| `versionName` | string or `null` | Literal `android:versionName` string from `<manifest>`; unresolved resource references are `null`. |
+| `abis` | string array | Deduplicated ABIs that contain a direct `lib/<abi>/*.so` entry. Known ABIs are ordered `arm64-v8a`, `armeabi-v7a`, `armeabi`, `x86_64`, `x86`, `riscv64`, followed by any other names in lexical order. |
+| `permissions` | string array | Deduplicated `android:name` values from `<uses-permission>`, `<uses-permission-sdk-23>`, and `<uses-permission-sdk-m>`, in manifest order. Missing or empty names are skipped. |
+
+## Error codes
+
+| Code | Exit code | Meaning |
+| --- | --- | --- |
+| `unsupported_package_kind` | `1` | The path does not have an `.apk` extension. Bundle formats are not inspectable yet. |
+| `package_not_found` | `1` | The file does not exist. |
+| `not_regular_file` | `1` | The path is a directory or another non-regular file. |
+| `not_zip_archive` | `1` | The file is not a readable ZIP archive. |
+| `manifest_missing` | `1` | The archive has no `AndroidManifest.xml` entry. |
+| `manifest_too_large` | `1` | The uncompressed manifest exceeds 8 MiB. |
+| `manifest_unreadable` | `1` | The manifest entry could not be decompressed or read. |
+| `manifest_invalid` | `1` | The manifest is not valid Android binary XML, or `<manifest>` is absent. |
+| `package_name_missing` | `1` | The manifest has no non-empty `package` attribute. |
+| `io_error` | `1` | The package file could not be opened or read. |
+| `invalid_arguments` | `2` | The command line is malformed. |
+| `internal_error` | `2` | The response envelope could not be encoded. |
+
+## Parsing limits
+
+- The APK is opened read-only as a ZIP archive. Inspection reads ZIP entry names and `AndroidManifest.xml`. The session also reads the first `classes.dex` entry.
+- `AndroidManifest.xml` is parsed as Android binary XML: chunks, string pool (UTF-8 or UTF-16), resource map, start elements, and typed attributes. Attribute names can be resolved through the resource map when the string is empty.
+- No files are extracted to disk, no native code is loaded, and `resources.arsc` references are not resolved. The session reads DEX metadata and selected code items into memory.
+- Multi-dex selection, general DEX execution, class initialization, Android layout inflation, and native View rendering remain deferred.
+- View nodes are rendered by the SwiftUI adapter with intrinsic macOS layout. Android density units, XML resource dimensions, touch dispatch, and accessibility semantics remain deferred.
+- All chunk sizes and offsets are bounds-checked. Truncated or malformed manifests return `manifest_invalid` instead of panicking.
+
+## Host discovery
+
+The macOS host locates the runtime executable in this order:
+
+1. `DROIDNEST_RUNTIME_PATH`, when set and non-empty. An unusable override is authoritative and reports the runtime as unavailable.
+2. Bundled helper locations inside the host app bundle: `Contents/Helpers/droidnest-runtime`, `Contents/Resources/droidnest-runtime`, then the bundle root.
+3. Development builds found by walking up to eight parent directories from the host executable and the current working directory, checking `runtime/target/release/droidnest-runtime` and `runtime/target/debug/droidnest-runtime`. When several exist, the most recently modified executable wins.

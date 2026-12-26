@@ -1,12 +1,14 @@
 # DroidNest
 
-DroidNest is an open-source compatibility layer for running selected Android APKs as individual macOS applications.
+DroidNest is a source-available compatibility layer for running selected Android APKs as individual macOS applications.
 
 The long-term goal is a Coherence-like experience. An Android app should launch from Finder, Dock, or Spotlight in its own resizable Mac window, without exposing an Android desktop or asking the user to operate a full virtual machine.
 
 ## Current status
 
-This repository is at the **Bootstrap** stage. It contains a native macOS shell, APK import flow, core data types, tests, and runtime design documents. It does not run arbitrary Android APKs yet.
+The project is at the **minimal DEX execution and View rendering seam** stage. The native macOS shell imports APK files and the Rust runtime reads the APK archive, compiled `AndroidManifest.xml`, and the first `classes.dex`. DroidNest displays the package name, version name, version code, native ABIs, and requested permissions. It can resolve a launch Activity, execute a small entry-method instruction subset, build basic Text, Button, Image, Column, Row, Scroll, and Spacer View nodes, and render them in a native macOS window.
+
+Only `.apk` files are accepted in this milestone. Split and bundle containers (`.apks`, `.apkm`, `.xapk`) are recognized by the runtime package-kind primitive but are not inspectable yet.
 
 The project deliberately separates the host interface from the Android runtime.
 
@@ -18,7 +20,17 @@ This split keeps the host application lightweight by using macOS frameworks that
 
 ## Build the prototype
 
-Requirements are macOS 14 or newer, Xcode 16 or newer, and Swift 6 or newer.
+Requirements are macOS 14 or newer, Xcode 16 or newer (Swift 6), and Rust 1.88 or newer with Cargo.
+
+Build and test the Rust runtime first:
+
+```bash
+cd runtime
+cargo build --release
+cargo test
+```
+
+Then build, test, and run the macOS app:
 
 ```bash
 cd macOS
@@ -27,7 +39,18 @@ swift test
 swift run DroidNest
 ```
 
-The prototype can import APK files into its private application data directory. Launching an imported item currently reports that the Android runtime is still under development.
+To create an installable app bundle with APK file association and a bundled runtime helper:
+
+```bash
+./scripts/package-macos-app.sh
+open dist/DroidNest.app
+```
+
+After the app bundle is registered with Launch Services, opening an `.apk` from Finder or the Dock sends it to DroidNest. The app keeps imported APKs in `~/Library/Application Support/DroidNest/`, restores the catalog on launch, and exposes the installed applications through its menu bar item.
+
+`swift run DroidNest` finds `runtime/target/release/droidnest-runtime` or `runtime/target/debug/droidnest-runtime` relative to the executable or current directory and prefers the newer build. A packaged app can bundle the helper at `Contents/Helpers/droidnest-runtime`, or set `DROIDNEST_RUNTIME_PATH` explicitly. See [docs/runtime-protocol.md](docs/runtime-protocol.md) for the host-to-runtime protocol.
+
+The prototype copies imported APK files into its private application data directory and displays the inspected package metadata. The “启动运行时” action starts the helper, reads the launch Activity from `classes.dex`, interprets the supported `onCreate` path, and opens an Android Activity window with the generated basic View. The same view can stop the session. General DEX execution, Android layout inflation, and native surface rendering remain under development.
 
 ## Design direction
 
@@ -46,9 +69,16 @@ The first runtime target is Apple Silicon and `arm64-v8a` APKs. Google Play Serv
 
 ```text
 macOS/       Native macOS shell and Swift package
-runtime/     Rust runtime workstream and design notes
+runtime/     Rust runtime crate, APK inspector, and CLI
 docs/        Architecture, compatibility, and security notes
+scripts/     Local app packaging helpers
 ```
+
+## Agent discovery
+
+- [AGENTS.md](AGENTS.md) gives coding agents the project map, commands, protocol boundaries, and validation rules.
+- [llms.txt](llms.txt) is a compact machine-readable index for repository-aware assistants.
+- [docs/runtime-protocol.md](docs/runtime-protocol.md) is the authoritative host-to-runtime contract.
 
 ## Security
 
@@ -58,4 +88,6 @@ See [SECURITY.md](SECURITY.md) for reporting security issues.
 
 ## License
 
-DroidNest is released under the Apache License 2.0. Third-party source and binary components keep their own licenses. The project does not bundle Google Play Services or the Google Play Store.
+DroidNest is released under the custom **MIT + NO CLAUDE License (MITNC-1.0)** in [LICENSE](LICENSE). The license grants MIT-style permissions to ordinary users and excludes Anthropic, Claude, Claude Code, and the other Excluded Parties defined in Section 2.
+
+MITNC-1.0 is source-available and is not the standard MIT License or an OSI-approved open-source license. Independent users may use the Work with their own tools or services for their own non-Anthropic purposes under Section 2(c). Third-party source and binary components keep their original licenses. The project does not bundle Google Play Services or the Google Play Store.
