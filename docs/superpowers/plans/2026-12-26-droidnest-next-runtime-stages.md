@@ -57,8 +57,8 @@
 - [ ] Add tests for malformed branches, loop limits, 35c/3rc calls, and wide register pairs.
 - [ ] Propagate nested method failures with the original method, opcode, program counter and call depth instead of converting them to a generic object placeholder.
 - [ ] Keep unknown external calls as typed placeholders only when the return shape is known.
-- [ ] Add protocol fields for `launchActivity` and `activeActivity`, and make Swift accept redirected lifecycle events.
-- [ ] Run Airhand and record the first new boundary.
+- [x] Add protocol fields for `launchActivity` and `activeActivity`, and make Swift accept redirected lifecycle events.
+- [x] Run Airhand and record the first new boundary.
 - [ ] Commit with `runtime：建立有类型和上限的 DEX 执行边界`.
 
 ### Stage 2: Finish resource-backed traditional Views

@@ -985,7 +985,17 @@ fn invoke_bridge(
             call_trace,
         ) {
             Ok(nested) => nested,
-            Err(_) => return Ok(Some(RegisterValue::Object)),
+            Err(error) => {
+                let operation = format!("{}->{}", class_name, method_name);
+                if root_view.is_none() {
+                    *root_view = Some(BasicView::diagnostic_with_operation(
+                        "Activity 已启动",
+                        format!("{operation} 执行失败：{error}"),
+                        Some(operation),
+                    ));
+                }
+                return Ok(Some(RegisterValue::Object));
+            }
         };
         if root_view.is_none() || !nested.root_view.is_diagnostic() {
             *root_view = Some(nested.root_view);
