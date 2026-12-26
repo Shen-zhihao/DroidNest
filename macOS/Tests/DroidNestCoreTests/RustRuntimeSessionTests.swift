@@ -6,6 +6,31 @@ import Testing
 @MainActor
 struct RustRuntimeSessionTests {
   @Test
+  func decodesLayoutViewAndKeepsLegacyTextView() throws {
+    let layout = try JSONDecoder().decode(
+      RuntimeViewNode.self,
+      from: Data(
+        #"{"type":"layout","child":{"type":"text","text":"Layout"},"params":{"width":{"kind":"dp","value":16},"height":{"kind":"matchParent"},"padding":4}}"#.utf8
+      )
+    )
+    #expect(
+      layout
+        == .layout(
+          child: .text("Layout"),
+          width: .dp(16),
+          height: .matchParent,
+          padding: 4
+        )
+    )
+
+    let legacy = try JSONDecoder().decode(
+      RuntimeViewNode.self,
+      from: Data(#"{"type":"text","text":"Legacy"}"#.utf8)
+    )
+    #expect(legacy == .text("Legacy"))
+  }
+
+  @Test
   func startsSessionWithApkPathAndStopsCleanly() throws {
     let directory = try TemporaryDirectory()
     let apkURL = directory.url.appendingPathComponent("sample.apk")
