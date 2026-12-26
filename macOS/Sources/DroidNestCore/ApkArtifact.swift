@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum ApkArtifactError: LocalizedError, Equatable, Sendable {
   case unsupportedFileType
@@ -42,10 +43,12 @@ public struct ApkPackageInfo: Codable, Equatable, Sendable {
 public struct ApkFileInfo: Equatable, Sendable {
   public let fileName: String
   public let byteCount: Int64
+  public let sourceDigest: String?
 
-  public init(fileName: String, byteCount: Int64) {
+  public init(fileName: String, byteCount: Int64, sourceDigest: String? = nil) {
     self.fileName = fileName
     self.byteCount = byteCount
+    self.sourceDigest = sourceDigest
   }
 }
 
@@ -55,19 +58,22 @@ public struct ApkArtifact: Identifiable, Codable, Equatable, Sendable {
   public let fileName: String
   public let byteCount: Int64
   public let packageInfo: ApkPackageInfo
+  public let sourceDigest: String?
 
   public init(
     id: UUID = UUID(),
     sourcePath: String,
     fileName: String,
     byteCount: Int64,
-    packageInfo: ApkPackageInfo
+    packageInfo: ApkPackageInfo,
+    sourceDigest: String? = nil
   ) {
     self.id = id
     self.sourcePath = sourcePath
     self.fileName = fileName
     self.byteCount = byteCount
     self.packageInfo = packageInfo
+    self.sourceDigest = sourceDigest
   }
 
   public var displayName: String {
@@ -93,6 +99,24 @@ public func inspectApkFile(at url: URL) throws -> ApkFileInfo {
 
   let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
   let byteCount = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+  let sourceDigest = try sha256Digest(at: url)
 
-  return ApkFileInfo(fileName: url.lastPathComponent, byteCount: byteCount)
+  return ApkFileInfo(
+    fileName: url.lastPathComponent,
+    byteCount: byteCount,
+    sourceDigest: sourceDigest
+  )
+}
+
+private func sha256Digest(at url: URL) throws -> String {
+  let handle = try FileHandle(forReadingFrom: url)
+  defer {
+    try? handle.close()
+  }
+
+  var hasher = SHA256()
+  while let data = try handle.read(upToCount: 1024 * 1024), data.isEmpty == false {
+    hasher.update(data: data)
+  }
+  return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }

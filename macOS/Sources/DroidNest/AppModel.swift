@@ -125,6 +125,24 @@ final class AppModel: ObservableObject {
     }
   }
 
+  func removeArtifact(_ artifact: ApkArtifact) {
+    if isRuntimeRunning(for: artifact) {
+      runtimeSession.stop()
+      runtimeArtifactID = nil
+      runtimeView = nil
+      runtimeActivityInfo = nil
+    }
+    artifacts.removeAll { $0.id == artifact.id }
+    try? FileManager.default.removeItem(atPath: artifact.sourcePath)
+    selectedArtifactID = artifacts.first?.id
+    do {
+      try artifactStore.save(artifacts)
+      notice = "已移除 (artifact.displayName)"
+    } catch {
+      notice = "已移除 (artifact.displayName)，安装记录暂未保存"
+    }
+  }
+
   private func startImport(_ urls: [URL]) {
     isImporting = true
     notice = "正在解析 \(urls.count) 个 APK 文件…"
@@ -139,8 +157,12 @@ final class AppModel: ObservableObject {
 
   private func finishImport(_ outcome: ImportOutcome) {
     isImporting = false
+    let mergeResult = artifactStore.merge(outcome.artifacts, into: artifacts)
+    for sourcePath in mergeResult.obsoleteSourcePaths {
+      try? FileManager.default.removeItem(atPath: sourcePath)
+    }
     if outcome.artifacts.isEmpty == false {
-      artifacts.append(contentsOf: outcome.artifacts)
+      artifacts = mergeResult.artifacts
       selectedArtifactID = outcome.artifacts.first?.id
     }
     do {

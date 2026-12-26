@@ -35,7 +35,8 @@ public struct ApkImporter: Sendable {
         sourcePath: destination.path,
         fileName: fileInfo.fileName,
         byteCount: fileInfo.byteCount,
-        packageInfo: packageInfo
+        packageInfo: packageInfo,
+        sourceDigest: fileInfo.sourceDigest
       )
     } catch {
       try? FileManager.default.removeItem(at: destination)

@@ -18,6 +18,48 @@ public struct ApkArtifactStore: Sendable {
     self.fileURL = fileURL
   }
 
+  public struct MergeResult: Equatable, Sendable {
+    public let artifacts: [ApkArtifact]
+    public let obsoleteSourcePaths: [String]
+
+    public init(artifacts: [ApkArtifact], obsoleteSourcePaths: [String]) {
+      self.artifacts = artifacts
+      self.obsoleteSourcePaths = obsoleteSourcePaths
+    }
+  }
+
+  public func merge(
+    _ importedArtifacts: [ApkArtifact],
+    into existingArtifacts: [ApkArtifact]
+  ) -> MergeResult {
+    var mergedArtifacts = existingArtifacts
+    var obsoleteSourcePaths: [String] = []
+
+    for importedArtifact in importedArtifacts {
+      guard let existingIndex = mergedArtifacts.firstIndex(where: {
+        $0.packageInfo.packageName == importedArtifact.packageInfo.packageName
+      }) else {
+        mergedArtifacts.append(importedArtifact)
+        continue
+      }
+
+      let existingArtifact = mergedArtifacts[existingIndex]
+      if existingArtifact.sourceDigest != nil,
+        existingArtifact.sourceDigest == importedArtifact.sourceDigest
+      {
+        obsoleteSourcePaths.append(importedArtifact.sourcePath)
+      } else {
+        obsoleteSourcePaths.append(existingArtifact.sourcePath)
+        mergedArtifacts[existingIndex] = importedArtifact
+      }
+    }
+
+    return MergeResult(
+      artifacts: mergedArtifacts,
+      obsoleteSourcePaths: obsoleteSourcePaths
+    )
+  }
+
   public func load() throws -> [ApkArtifact] {
     guard FileManager.default.fileExists(atPath: fileURL.path) else {
       return []

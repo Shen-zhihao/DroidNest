@@ -54,4 +54,62 @@ struct ApkArtifactStoreTests {
       try store.load()
     }
   }
+
+  @Test
+  func mergesSamePackageByDigestAndDeletesOnlyTheSupersededCopy() throws {
+    let directory = try TemporaryDirectory()
+    let store = ApkArtifactStore(
+      fileURL: directory.url.appendingPathComponent("catalog.json")
+    )
+    let oldArtifact = ApkArtifact(
+      id: UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!,
+      sourcePath: "/tmp/old.apk",
+      fileName: "old.apk",
+      byteCount: 10,
+      packageInfo: packageInfo,
+      sourceDigest: "old"
+    )
+    let newArtifact = ApkArtifact(
+      id: UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!,
+      sourcePath: "/tmp/new.apk",
+      fileName: "new.apk",
+      byteCount: 20,
+      packageInfo: packageInfo,
+      sourceDigest: "new"
+    )
+
+    let result = store.merge([newArtifact], into: [oldArtifact])
+
+    #expect(result.artifacts == [newArtifact])
+    #expect(result.obsoleteSourcePaths == [oldArtifact.sourcePath])
+  }
+
+  @Test
+  func keepsExistingCopyWhenImportedDigestMatches() throws {
+    let directory = try TemporaryDirectory()
+    let store = ApkArtifactStore(
+      fileURL: directory.url.appendingPathComponent("catalog.json")
+    )
+    let oldArtifact = ApkArtifact(
+      id: UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!,
+      sourcePath: "/tmp/old.apk",
+      fileName: "old.apk",
+      byteCount: 10,
+      packageInfo: packageInfo,
+      sourceDigest: "same"
+    )
+    let duplicateArtifact = ApkArtifact(
+      id: UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!,
+      sourcePath: "/tmp/new.apk",
+      fileName: "new.apk",
+      byteCount: 10,
+      packageInfo: packageInfo,
+      sourceDigest: "same"
+    )
+
+    let result = store.merge([duplicateArtifact], into: [oldArtifact])
+
+    #expect(result.artifacts == [oldArtifact])
+    #expect(result.obsoleteSourcePaths == [duplicateArtifact.sourcePath])
+  }
 }

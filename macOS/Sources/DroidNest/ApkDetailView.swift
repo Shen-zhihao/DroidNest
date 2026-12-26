@@ -5,6 +5,7 @@ struct ApkDetailView: View {
   let artifact: ApkArtifact
   let isRuntimeRunning: Bool
   let onLaunch: () -> Void
+  let onRemove: () -> Void
 
   private var packageInfo: ApkPackageInfo {
     artifact.packageInfo
@@ -51,6 +52,13 @@ struct ApkDetailView: View {
       Button(isRuntimeRunning ? "停止运行时" : "启动运行时", action: onLaunch)
         .buttonStyle(.borderedProminent)
         .help(isRuntimeRunning ? "停止运行时进程" : "启动运行时进程")
+      Menu {
+        Button("移除安装", role: .destructive, action: onRemove)
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }
+      .menuStyle(.borderlessButton)
+      .help("应用操作")
     }
     .frame(maxWidth: 760, alignment: .leading)
     .frame(maxWidth: .infinity, alignment: .center)

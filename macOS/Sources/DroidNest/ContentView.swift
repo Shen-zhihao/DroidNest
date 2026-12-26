@@ -39,14 +39,22 @@ struct ContentView: View {
       }
     } detail: {
       if let artifact = model.selectedArtifact {
-        ApkDetailView(artifact: artifact, isRuntimeRunning: model.isRuntimeRunning(for: artifact)) {
-          model.launch(artifact)
-          if model.runtimeView != nil {
-            openWindow(id: "android-activity")
-          } else {
+        ApkDetailView(
+          artifact: artifact,
+          isRuntimeRunning: model.isRuntimeRunning(for: artifact),
+          onLaunch: {
+            model.launch(artifact)
+            if model.runtimeView != nil {
+              openWindow(id: "android-activity")
+            } else {
+              dismissWindow(id: "android-activity")
+            }
+          },
+          onRemove: {
+            model.removeArtifact(artifact)
             dismissWindow(id: "android-activity")
           }
-        }
+        )
       } else if model.artifacts.isEmpty {
         ContentUnavailableView(
           "还没有 Android 应用",
