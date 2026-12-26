@@ -53,6 +53,8 @@ const OP_BINARY_LIT_END: u8 = 0xe2;
 const OP_GOTO: u8 = 0x28;
 const OP_GOTO_16: u8 = 0x29;
 const OP_GOTO_32: u8 = 0x2a;
+const OP_PACKED_SWITCH: u8 = 0x2b;
+const OP_SPARSE_SWITCH: u8 = 0x2c;
 const OP_IF_EQZ: u8 = 0x38;
 const OP_IF_NEZ: u8 = 0x39;
 const OP_SGET: u8 = 0x60;
@@ -573,6 +575,61 @@ fn execute_method(
                 } else {
                     program_counter += 2;
                 }
+            }
+            OP_PACKED_SWITCH | OP_SPARSE_SWITCH => {
+                let register = usize::from((instruction >> 8) as u8);
+                let value = match get_register(&registers, register)? {
+                    RegisterValue::Int(value) => value,
+                    _ => 0,
+                };
+                let payload_offset = read_i32_instruction(&code.instructions, program_counter + 1)?;
+                let payload =
+                    branch_target(program_counter, payload_offset, code.instructions.len())?;
+                let payload_kind = *code
+                    .instructions
+                    .get(payload)
+                    .ok_or(InterpreterError::InvalidInstruction)?;
+                let size = usize::from(
+                    *code
+                        .instructions
+                        .get(payload + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let target_offset = if opcode == OP_PACKED_SWITCH {
+                    if payload_kind != 0x0100 {
+                        return Err(InterpreterError::InvalidInstruction);
+                    }
+                    let first_key = read_i32_instruction(&code.instructions, payload + 2)?;
+                    let index = value.checked_sub(first_key).and_then(|index| {
+                        usize::try_from(index).ok().filter(|index| *index < size)
+                    });
+                    index
+                        .map(|index| {
+                            read_i32_instruction(&code.instructions, payload + 4 + index * 2)
+                        })
+                        .transpose()?
+                } else {
+                    if payload_kind != 0x0200 {
+                        return Err(InterpreterError::InvalidInstruction);
+                    }
+                    let mut target_offset = None;
+                    for index in 0..size {
+                        let key =
+                            read_i32_instruction(&code.instructions, payload + 2 + index * 2)?;
+                        if key == value {
+                            target_offset = Some(read_i32_instruction(
+                                &code.instructions,
+                                payload + 2 + size * 2 + index * 2,
+                            )?);
+                            break;
+                        }
+                    }
+                    target_offset
+                };
+                program_counter = target_offset
+                    .map(|offset| branch_target(program_counter, offset, code.instructions.len()))
+                    .transpose()?
+                    .unwrap_or(program_counter + 3);
             }
             OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
                 return Ok(ActivityExecution {
@@ -1244,6 +1301,21 @@ fn copy_register(
         .cloned()
         .ok_or(InterpreterError::InvalidRegister)?;
     set_register(registers, destination, value)
+}
+
+fn read_i32_instruction(instructions: &[u16], index: usize) -> Result<i32, InterpreterError> {
+    let low = *instructions
+        .get(index)
+        .ok_or(InterpreterError::InvalidInstruction)?;
+    let high = *instructions
+        .get(index + 1)
+        .ok_or(InterpreterError::InvalidInstruction)?;
+    Ok(i32::from_le_bytes([
+        low as u8,
+        (low >> 8) as u8,
+        high as u8,
+        (high >> 8) as u8,
+    ]))
 }
 
 fn branch_target(
