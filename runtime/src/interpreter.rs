@@ -1,6 +1,8 @@
 use std::fmt;
 
 use crate::dex::{DexCode, DexFile};
+use crate::layout::inflate_layout;
+use crate::resources::RuntimeResources;
 use crate::view::BasicView;
 
 const OP_NOP: u8 = 0x00;
@@ -137,6 +139,14 @@ pub fn interpret_activity_on_create(
     dex: &DexFile,
     activity_class_name: &str,
 ) -> Result<ActivityExecution, InterpreterError> {
+    interpret_activity_on_create_with_resources(dex, activity_class_name, None)
+}
+
+pub fn interpret_activity_on_create_with_resources(
+    dex: &DexFile,
+    activity_class_name: &str,
+    resources: Option<&RuntimeResources>,
+) -> Result<ActivityExecution, InterpreterError> {
     let class_descriptor = format!("L{};", activity_class_name.replace('.', "/"));
     let class = dex
         .find_class(&class_descriptor)
@@ -156,7 +166,15 @@ pub fn interpret_activity_on_create(
         });
     };
     let mut call_trace = Vec::new();
-    execute_method(dex, code, activity_class_name, 0, &[], &mut call_trace)
+    execute_method(
+        dex,
+        code,
+        activity_class_name,
+        0,
+        &[],
+        resources,
+        &mut call_trace,
+    )
 }
 
 fn execute_method(
@@ -165,6 +183,7 @@ fn execute_method(
     activity_class_name: &str,
     call_depth: u8,
     parameter_values: &[RegisterValue],
+    resources: Option<&RuntimeResources>,
     call_trace: &mut Vec<String>,
 ) -> Result<ActivityExecution, InterpreterError> {
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
@@ -523,6 +542,7 @@ fn execute_method(
                         dex,
                         call_depth,
                         call_trace,
+                        resources,
                         argument_registers: &argument_registers,
                         registers: &mut registers,
                         root_view: &mut root_view,
@@ -622,6 +642,7 @@ struct BridgeContext<'a> {
     dex: &'a DexFile,
     call_depth: u8,
     call_trace: &'a mut Vec<String>,
+    resources: Option<&'a RuntimeResources>,
     argument_registers: &'a [u16],
     registers: &'a mut [RegisterValue],
     root_view: &'a mut Option<BasicView>,
@@ -639,6 +660,7 @@ fn invoke_bridge(
         dex,
         call_depth,
         call_trace,
+        resources,
         argument_registers,
         registers,
         root_view,
@@ -720,13 +742,25 @@ fn invoke_bridge(
                 return Ok(None);
             }
             "finish" => return Ok(None),
-            "setContentView" => {
-                let Some(RegisterValue::View(view)) = arguments.get(1) else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                *root_view = Some(view.clone());
-                return Ok(None);
-            }
+            "setContentView" => match arguments.get(1) {
+                Some(RegisterValue::View(view)) => {
+                    *root_view = Some(view.clone());
+                    return Ok(None);
+                }
+                Some(RegisterValue::Int(layout_id)) => {
+                    let Some(resources) = resources else {
+                        return Err(InterpreterError::InvalidViewArgument);
+                    };
+                    let Some(layout_bytes) = resources.resolve_layout(*layout_id as u32) else {
+                        return Err(InterpreterError::InvalidViewArgument);
+                    };
+                    let view = inflate_layout(&resources.table, layout_bytes)
+                        .map_err(|_| InterpreterError::InvalidViewArgument)?;
+                    *root_view = Some(view);
+                    return Ok(None);
+                }
+                _ => return Err(InterpreterError::InvalidViewArgument),
+            },
             "addView" => {
                 let Some(RegisterValue::View(parent)) = arguments.first() else {
                     return Err(InterpreterError::InvalidViewArgument);
@@ -756,7 +790,10 @@ fn invoke_bridge(
                 };
                 let text = match value {
                     RegisterValue::String(text) => text.clone(),
-                    RegisterValue::Int(resource_id) => format!("resource#{resource_id}"),
+                    RegisterValue::Int(resource_id) => resources
+                        .and_then(|table| table.table.resolve_string(*resource_id as u32))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("resource#{resource_id}")),
                     _ => return Err(InterpreterError::InvalidViewArgument),
                 };
                 let current = get_register(registers, usize::from(*receiver_register))?;
@@ -854,6 +891,7 @@ fn invoke_bridge(
             &owner_class_name,
             call_depth + 1,
             &arguments,
+            resources,
             call_trace,
         ) {
             Ok(nested) => nested,

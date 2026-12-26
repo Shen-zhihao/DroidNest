@@ -41,6 +41,18 @@ pub struct ResourceTable {
     values: BTreeMap<u32, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeResources {
+    pub table: ResourceTable,
+    pub layouts: BTreeMap<u32, Vec<u8>>,
+}
+
+impl RuntimeResources {
+    pub fn resolve_layout(&self, resource_id: u32) -> Option<&[u8]> {
+        self.layouts.get(&resource_id).map(Vec::as_slice)
+    }
+}
+
 impl ResourceTable {
     pub fn empty() -> Self {
         Self {
@@ -101,6 +113,14 @@ impl ResourceTable {
 
     pub fn resolve_string(&self, resource_id: u32) -> Option<&str> {
         self.values.get(&resource_id).map(String::as_str)
+    }
+
+    pub fn file_entries(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.values.iter().filter_map(|(resource_id, value)| {
+            value
+                .starts_with("res/layout/")
+                .then_some((*resource_id, value.as_str()))
+        })
     }
 }
 

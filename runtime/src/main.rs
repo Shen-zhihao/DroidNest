@@ -7,7 +7,8 @@ use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
 };
 use droidnest_runtime::{
-    ActivityLifecycle, ActivityState, inspect_apk, interpret_activity_on_create, load_apk_activity,
+    ActivityLifecycle, ActivityState, inspect_apk, interpret_activity_on_create_with_resources,
+    load_apk_activity,
 };
 
 const USAGE: &str = "\
@@ -89,6 +90,7 @@ fn run_session(path: PathBuf) -> ExitCode {
     };
     let activity_class_name = loaded_activity.class_name.clone();
     let activity_dex = loaded_activity.dex;
+    let activity_resources = loaded_activity.resources;
     let mut lifecycle = ActivityLifecycle::new(activity_class_name.clone());
     let session_data = RuntimeSessionData {
         package: info,
@@ -125,20 +127,23 @@ fn run_session(path: PathBuf) -> ExitCode {
                 }
                 Ok(command) if command.command == "start_activity" => {
                     let mut active_activity_class = activity_class_name.clone();
-                    let mut execution =
-                        match interpret_activity_on_create(&activity_dex, &active_activity_class) {
-                            Ok(execution) => execution,
-                            Err(error) => {
-                                if print_session_event(
-                                    RuntimeSessionEvent::failure(error.code(), error.to_string()),
-                                    0,
-                                ) != ExitCode::SUCCESS
-                                {
-                                    return ExitCode::from(2);
-                                }
-                                continue;
+                    let mut execution = match interpret_activity_on_create_with_resources(
+                        &activity_dex,
+                        &active_activity_class,
+                        activity_resources.as_ref(),
+                    ) {
+                        Ok(execution) => execution,
+                        Err(error) => {
+                            if print_session_event(
+                                RuntimeSessionEvent::failure(error.code(), error.to_string()),
+                                0,
+                            ) != ExitCode::SUCCESS
+                            {
+                                return ExitCode::from(2);
                             }
-                        };
+                            continue;
+                        }
+                    };
                     let mut redirect_failed = false;
                     for _ in 0..4 {
                         let Some(next_activity_class) = execution.next_activity_class.clone()
@@ -149,9 +154,10 @@ fn run_session(path: PathBuf) -> ExitCode {
                             break;
                         }
                         active_activity_class = next_activity_class;
-                        execution = match interpret_activity_on_create(
+                        execution = match interpret_activity_on_create_with_resources(
                             &activity_dex,
                             &active_activity_class,
+                            activity_resources.as_ref(),
                         ) {
                             Ok(execution) => execution,
                             Err(error) => {

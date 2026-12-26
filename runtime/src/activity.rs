@@ -9,8 +9,10 @@ use zip::result::ZipError;
 use crate::apk::{InspectionError, open_apk_archive, read_manifest};
 use crate::dex::DexFile;
 use crate::manifest::{ManifestError, parse_manifest};
+use crate::resources::{ResourceError, ResourceTable, RuntimeResources};
 
 const MAX_DEX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedActivity {
@@ -19,6 +21,7 @@ pub struct LoadedActivity {
     pub declared_method_count: u32,
     pub on_create_code_units: Option<u32>,
     pub dex: DexFile,
+    pub resources: Option<RuntimeResources>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +33,8 @@ pub enum ActivityLoadError {
     DexUnreadable,
     DexInvalid(String),
     ActivityClassMissing(String),
+    ResourcesUnreadable,
+    ResourcesInvalid(String),
 }
 
 impl ActivityLoadError {
@@ -42,6 +47,8 @@ impl ActivityLoadError {
             Self::DexUnreadable => "dex_unreadable",
             Self::DexInvalid(_) => "dex_invalid",
             Self::ActivityClassMissing(_) => "activity_class_missing",
+            Self::ResourcesUnreadable => "resources_unreadable",
+            Self::ResourcesInvalid(_) => "resources_invalid",
         }
     }
 }
@@ -62,6 +69,10 @@ impl fmt::Display for ActivityLoadError {
                     formatter,
                     "Activity class is missing from classes.dex: {class_name}"
                 )
+            }
+            Self::ResourcesUnreadable => write!(formatter, "resources.arsc could not be read"),
+            Self::ResourcesInvalid(detail) => {
+                write!(formatter, "resources.arsc is invalid: {detail}")
             }
         }
     }
@@ -209,6 +220,7 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
     let dex_bytes = read_dex(&mut archive)?;
     let dex = DexFile::parse(&dex_bytes)
         .map_err(|error| ActivityLoadError::DexInvalid(error.to_string()))?;
+    let resources = read_resources(&mut archive)?;
     let class = dex
         .find_class(&descriptor)
         .ok_or_else(|| ActivityLoadError::ActivityClassMissing(class_name.clone()))?;
@@ -225,7 +237,55 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
         declared_method_count,
         on_create_code_units,
         dex,
+        resources,
     })
+}
+
+fn read_resources(
+    archive: &mut ZipArchive<File>,
+) -> Result<Option<RuntimeResources>, ActivityLoadError> {
+    let bytes = {
+        let mut entry = match archive.by_name("resources.arsc") {
+            Ok(entry) => entry,
+            Err(ZipError::FileNotFound) => return Ok(None),
+            Err(ZipError::Io(_)) | Err(_) => return Err(ActivityLoadError::ResourcesUnreadable),
+        };
+        if entry.size() > MAX_RESOURCE_BYTES as u64 {
+            return Err(ActivityLoadError::ResourcesInvalid(
+                "resource table exceeds the size limit".to_string(),
+            ));
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        entry
+            .by_ref()
+            .take((MAX_RESOURCE_BYTES as u64) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ActivityLoadError::ResourcesUnreadable)?;
+        bytes
+    };
+    if bytes.len() > MAX_RESOURCE_BYTES {
+        return Err(ActivityLoadError::ResourcesInvalid(
+            "resource table exceeds the size limit".to_string(),
+        ));
+    }
+    let table = ResourceTable::parse(&bytes)
+        .map_err(|error: ResourceError| ActivityLoadError::ResourcesInvalid(error.to_string()))?;
+    let mut layouts = std::collections::BTreeMap::new();
+    for (resource_id, entry_name) in table.file_entries() {
+        let Ok(mut layout_entry) = archive.by_name(entry_name) else {
+            continue;
+        };
+        let mut layout_bytes = Vec::new();
+        layout_entry
+            .by_ref()
+            .take((MAX_RESOURCE_BYTES as u64) + 1)
+            .read_to_end(&mut layout_bytes)
+            .map_err(|_| ActivityLoadError::ResourcesUnreadable)?;
+        if layout_bytes.len() <= MAX_RESOURCE_BYTES {
+            layouts.insert(resource_id, layout_bytes);
+        }
+    }
+    Ok(Some(RuntimeResources { table, layouts }))
 }
 
 fn read_dex(archive: &mut ZipArchive<File>) -> Result<Vec<u8>, ActivityLoadError> {
