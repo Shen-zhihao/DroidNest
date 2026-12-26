@@ -20,6 +20,26 @@ pub struct RuntimeResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeCommand {
     pub command: String,
+    #[serde(default, rename = "requestId")]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub input: Option<RuntimeInputEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInputEvent {
+    pub kind: String,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub key: Option<String>,
+    pub modifiers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAck {
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +67,8 @@ pub struct RuntimeActivityState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSessionEvent {
     pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "requestId")]
+    pub request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<RuntimeSessionData>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,32 +77,39 @@ pub struct RuntimeSessionEvent {
     pub view: Option<BasicView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RuntimeErrorPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ack: Option<RuntimeAck>,
 }
 
 impl RuntimeSessionEvent {
     pub fn ready(data: RuntimeSessionData) -> Self {
         Self {
             event: "ready".to_string(),
+            request_id: None,
             data: Some(data),
             activity: None,
             view: None,
             error: None,
+            ack: None,
         }
     }
 
     pub fn view(view: BasicView) -> Self {
         Self {
             event: "view".to_string(),
+            request_id: None,
             data: None,
             activity: None,
             view: Some(view),
             error: None,
+            ack: None,
         }
     }
 
     pub fn activity_state(class_name: impl Into<String>, state: impl Into<String>) -> Self {
         Self {
             event: "activity".to_string(),
+            request_id: None,
             data: None,
             activity: Some(RuntimeActivityState {
                 class_name: class_name.into(),
@@ -88,22 +117,26 @@ impl RuntimeSessionEvent {
             }),
             view: None,
             error: None,
+            ack: None,
         }
     }
 
     pub fn stopped() -> Self {
         Self {
             event: "stopped".to_string(),
+            request_id: None,
             data: None,
             activity: None,
             view: None,
             error: None,
+            ack: None,
         }
     }
 
     pub fn failure(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             event: "error".to_string(),
+            request_id: None,
             data: None,
             activity: None,
             view: None,
@@ -111,6 +144,19 @@ impl RuntimeSessionEvent {
                 code: code.into(),
                 message: message.into(),
             }),
+            ack: None,
+        }
+    }
+
+    pub fn ack(request_id: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self {
+            event: "ack".to_string(),
+            request_id: Some(request_id.into()),
+            data: None,
+            activity: None,
+            view: None,
+            error: None,
+            ack: Some(RuntimeAck { kind: kind.into() }),
         }
     }
 }

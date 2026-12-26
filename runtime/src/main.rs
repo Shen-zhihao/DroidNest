@@ -125,6 +125,31 @@ fn run_session(path: PathBuf) -> ExitCode {
                     }
                     return print_session_event(RuntimeSessionEvent::stopped(), 0);
                 }
+                Ok(command) if command.command == "input" => {
+                    match (command.request_id, command.input) {
+                        (Some(request_id), Some(input)) => {
+                            if print_session_event(
+                                RuntimeSessionEvent::ack(request_id, input.kind),
+                                0,
+                            ) != ExitCode::SUCCESS
+                            {
+                                return ExitCode::from(2);
+                            }
+                        }
+                        _ => {
+                            if print_session_event(
+                                RuntimeSessionEvent::failure(
+                                    "invalid_input",
+                                    "input command requires requestId and input",
+                                ),
+                                0,
+                            ) != ExitCode::SUCCESS
+                            {
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                }
                 Ok(command) if command.command == "start_activity" => {
                     let mut active_activity_class = activity_class_name.clone();
                     let mut execution = match interpret_activity_on_create_with_resources(

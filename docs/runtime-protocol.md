@@ -92,6 +92,16 @@ Basic View event:
 
 The supported lifecycle commands are `{"command":"start_activity"}`, `{"command":"stop_activity"}`, and `{"command":"shutdown"}`. `stop_activity` emits `paused`, `stopped`, and `destroyed`. `shutdown` performs the same cleanup when the Activity is running, then emits the `stopped` event and exits with code `0`.
 
+Input commands carry a request ID and are acknowledged by the same session.
+
+```json
+{"command":"input","requestId":"input-1","input":{"kind":"pointerDown","x":10,"y":20,"key":null,"modifiers":[]}}
+```
+
+```json
+{"event":"ack","requestId":"input-1","ack":{"kind":"pointerDown"}}
+```
+
 Stopped event:
 
 ```json
