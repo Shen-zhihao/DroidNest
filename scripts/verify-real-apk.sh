@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
     native_report = failure.get("nativeReport")
     if startup:
         operation = startup.get("operation")
+    elif failure.get("operation"):
+        operation = failure["operation"]
     elif native_report and failure.get("code") == "native_library_unsupported":
         operation = "Ljava/lang/System;->loadLibrary"
     lifecycle = (

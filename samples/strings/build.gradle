@@ -1,0 +1,18 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'dev.droidnest.strings'
+    compileSdk 35
+    ndkVersion "27.2.12479018"
+    defaultConfig {
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+}
+
+ext.libraryName = 'strings'
+apply from: '../ndk-library.gradle'

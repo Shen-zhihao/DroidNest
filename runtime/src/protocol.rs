@@ -7,6 +7,8 @@ pub struct RuntimeErrorPayload {
     pub code: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<crate::ApplicationFailure>,
     #[serde(
         default,
@@ -215,6 +217,7 @@ impl RuntimeSessionEvent {
             error: Some(RuntimeErrorPayload {
                 code: code.into(),
                 message: message.into(),
+                operation: None,
                 startup: None,
                 native_report: None,
             }),
@@ -226,10 +229,15 @@ impl RuntimeSessionEvent {
 
     pub fn launch_failure(error: crate::InterpreterError) -> Self {
         let mut event = Self::failure(error.code(), error.to_string());
-        if let (Some(payload), crate::InterpreterError::Startup(failure)) =
-            (&mut event.error, error)
-        {
-            payload.startup = Some(*failure);
+        if let Some(payload) = &mut event.error {
+            match error {
+                crate::InterpreterError::Startup(failure) => payload.startup = Some(*failure),
+                crate::InterpreterError::InvalidJniCall(operation)
+                | crate::InterpreterError::InvalidCallArgument(operation) => {
+                    payload.operation = Some(operation)
+                }
+                _ => {}
+            }
         }
         event
     }
@@ -242,7 +250,7 @@ impl RuntimeSessionEvent {
         let view = match result {
             Ok(view) => view,
             Err(error) => {
-                let mut event = Self::failure(error.code(), error.to_string());
+                let mut event = Self::launch_failure(error);
                 event.request_id = Some(request_id);
                 return event;
             }
@@ -327,6 +335,7 @@ impl RuntimeResponse {
             error: Some(RuntimeErrorPayload {
                 code: code.into(),
                 message: message.into(),
+                operation: None,
                 startup: None,
                 native_report: None,
             }),

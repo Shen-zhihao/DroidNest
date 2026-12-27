@@ -106,6 +106,56 @@ struct JniCounterTests {
         ProcessInfo.processInfo.environment[$0]?.isEmpty == false
       }))
   func opensCounterFromTheFileHandlerAndUpdatesItInPlace() async throws {
+    try await withSample("DROIDNEST_JNI_APK") { model, artifact, sessions in
+      #expect(artifact.packageInfo.packageName == "dev.droidnest.counter")
+      var expected = 13
+      for delta in [7, -7, -7, -7, 7] {
+        guard case .column(let nodes, _, _) = model.runtimeView(for: artifact.id),
+          nodes.count == 3, case .row(let buttons, _, _) = nodes[2],
+          buttons.count == 2, case .button(let label, let target?) = buttons[delta > 0 ? 1 : 0]
+        else { throw RustRuntimeSessionError.invalidResponse }
+        #expect(nodes[1] == .text(String(expected)))
+        #expect(label == (delta > 0 ? "+7" : "-7"))
+        model.sendInput(RuntimeInputEvent(kind: "click", targetID: target), to: artifact.id)
+        expected += delta
+        guard case .column(let updated, _, _) = sessions.info(for: artifact.id)?.rootView,
+          updated.count == 3
+        else { throw RustRuntimeSessionError.invalidResponse }
+        #expect(updated[1] == .text(String(expected)))
+      }
+    }
+  }
+
+  @Test(
+    .enabled(
+      if: ["DROIDNEST_RUNTIME_PATH", "DROIDNEST_STRINGS_APK"].allSatisfy {
+        ProcessInfo.processInfo.environment[$0]?.isEmpty == false
+      }))
+  func sendsUnicodeThroughNativeStringCallsAndBackToTheWindow() async throws {
+    try await withSample("DROIDNEST_STRINGS_APK") { model, artifact, sessions in
+      #expect(artifact.packageInfo.packageName == "dev.droidnest.strings")
+      for expanded in [false, true, false] {
+        guard case .column(let nodes, _, _) = model.runtimeView(for: artifact.id),
+          nodes.count == 4, case .row(let sizes, _, _) = nodes[2],
+          case .button(let label, let id?) = nodes[3]
+        else { throw RustRuntimeSessionError.invalidResponse }
+        #expect(nodes[0] == .text("JNI · Strings"))
+        #expect(nodes[1] == .text(expanded ? "你好 🌱 DroidNest" : "你好 🌱"))
+        #expect(
+          sizes == [
+            .text("UTF-16"), .text(expanded ? "15" : "5"), .text("MUTF-8"),
+            .text(expanded ? "23" : "13"),
+          ])
+        #expect(label == (expanded ? "Show less" : "Show more"))
+        #expect(sessions.info(for: artifact.id)?.rootView == model.runtimeView(for: artifact.id))
+        model.sendInput(RuntimeInputEvent(kind: "click", targetID: id), to: artifact.id)
+      }
+    }
+  }
+
+  private func withSample(
+    _ key: String, check: (AppModel, ApkArtifact, RuntimeSessionCoordinator) throws -> Void
+  ) async throws {
     let directory = try TemporaryDirectory()
     let sessions = RuntimeSessionCoordinator(
       storageRootURL: directory.url.appendingPathComponent("data"))
@@ -118,7 +168,7 @@ struct JniCounterTests {
       artifactStore: ApkArtifactStore(fileURL: directory.url.appendingPathComponent("catalog.json"))
     )
     let delegate = DroidNestAppDelegate()
-    let path = try #require(ProcessInfo.processInfo.environment["DROIDNEST_JNI_APK"])
+    let path = try #require(ProcessInfo.processInfo.environment[key])
     delegate.configureOpenHandler { model.importPackages(from: .success($0), launchFirst: true) }
     #expect(delegate.application(NSApplication.shared, openFile: path))
     let deadline = ContinuousClock.now.advanced(by: .seconds(15))
@@ -127,21 +177,6 @@ struct JniCounterTests {
     }
     try #require(!model.isImporting)
     let artifact = try #require(model.selectedArtifact)
-    #expect(artifact.packageInfo.packageName == "dev.droidnest.counter")
-    var expected = 13
-    for delta in [7, -7, -7, -7, 7] {
-      guard case .column(let nodes, _, _) = model.runtimeView(for: artifact.id),
-        nodes.count == 3, case .row(let buttons, _, _) = nodes[2],
-        buttons.count == 2, case .button(let label, let target?) = buttons[delta > 0 ? 1 : 0]
-      else { throw RustRuntimeSessionError.invalidResponse }
-      #expect(nodes[1] == .text(String(expected)))
-      #expect(label == (delta > 0 ? "+7" : "-7"))
-      model.sendInput(RuntimeInputEvent(kind: "click", targetID: target), to: artifact.id)
-      expected += delta
-      guard case .column(let updated, _, _) = sessions.info(for: artifact.id)?.rootView,
-        updated.count == 3
-      else { throw RustRuntimeSessionError.invalidResponse }
-      #expect(updated[1] == .text(String(expected)))
-    }
+    try check(model, artifact, sessions)
   }
 }

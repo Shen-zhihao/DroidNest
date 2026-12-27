@@ -122,7 +122,8 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [x] Assess the Android JNI dependencies required by Airhand before attempting native execution. Keep unsupported native calls as launch failures.
 - [x] Add optional JNI export and ELF dependency diagnostics to the real APK verifier and check both Airhand ABIs.
 - [x] Validate a minimal JNI call in the isolated runtime process using the NDK counter, a same-DEX comparison build and a rejected initialization hook. The interpreter reads guest instruction bytes without executing them on the host CPU.
-- [ ] Add a controlled `JNIEnv` string fixture and verify null handling and reference lifetime before attempting Android logging or other platform dependencies.
+- [x] Add a controlled `JNIEnv` string fixture and verify null handling and reference lifetime before attempting Android logging or other platform dependencies.
+- [ ] Validate a bounded Android logging call against an isolated NDK sample. Keep unrelated native imports, unsupported initialization and unrecognized calls blocked.
 
 ### Stage 4: Basic input and per-window services
 

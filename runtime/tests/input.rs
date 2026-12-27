@@ -394,3 +394,29 @@ fn jni_leaf_counter_returns_values_to_the_activity_and_click_listener() {
         assert_eq!(event["view"]["children"][1]["text"], count);
     }
 }
+
+#[test]
+#[ignore = "requires Gradle/NDK samples/strings APK in DROIDNEST_STRINGS_APK"]
+fn jni_strings_round_trip_and_use_independent_local_frames_on_each_click() {
+    let path = std::env::var_os("DROIDNEST_STRINGS_APK").unwrap();
+    let mut session = Session::open(Path::new(&path));
+    let initial = session.start();
+    let rows = &initial["children"];
+    assert_eq!(rows[0]["text"], "JNI · Strings");
+    assert_eq!(rows[1]["text"], "你好 🌱");
+    assert_eq!(rows[2]["children"][1]["text"], "5");
+    assert_eq!(rows[2]["children"][3]["text"], "13");
+    let id = &rows[3]["targetId"];
+    for _ in 0..32 {
+        let opened = session.click(id);
+        assert_eq!(opened["interpretedJniCalls"], 4, "{opened}");
+        let rows = &opened["view"]["children"];
+        assert_eq!(rows[1]["text"], "你好 🌱 DroidNest");
+        assert_eq!(rows[2]["children"][1]["text"], "15");
+        assert_eq!(rows[2]["children"][3]["text"], "23");
+        assert_eq!(rows[3]["text"], "Show less");
+        let closed = session.click(id);
+        assert_eq!(closed["interpretedJniCalls"], 5);
+        assert_eq!(closed["view"], initial);
+    }
+}

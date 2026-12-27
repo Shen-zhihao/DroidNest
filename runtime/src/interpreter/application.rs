@@ -39,7 +39,7 @@ pub(super) struct AppState {
     pub starting: bool,
     pub suspended_frames: u8,
     tasks: tasks::Tasks,
-    package_name: String,
+    package_name: std::sync::Arc<str>,
     preferences: preferences::Preferences,
     main_thread: Option<RegisterValue>,
     main_looper: Option<RegisterValue>,
@@ -194,7 +194,7 @@ fn start(loaded: &LoadedActivity, state: &mut Execution) -> Result<(), Interpret
     let owner = format!("L{};", class.replace('.', "/"));
     let dex = &loaded.dex;
     let resources = loaded.resources.as_ref();
-    state.app.package_name = loaded.package_name.clone();
+    state.app.package_name = loaded.package_name.as_str().into();
     let instance = state.allocate(&owner);
     let base = state.allocate(CONTEXT);
     state.app.application = Some(instance.clone());
@@ -285,7 +285,9 @@ fn start(loaded: &LoadedActivity, state: &mut Execution) -> Result<(), Interpret
                 _ => None,
             };
             let operation = match &error {
-                InterpreterError::NativeLibrary { operation, .. } => operation.clone(),
+                InterpreterError::NativeLibrary { operation, .. }
+                | InterpreterError::InvalidJniCall(operation)
+                | InterpreterError::InvalidCallArgument(operation) => operation.clone(),
                 InterpreterError::UnsupportedMethod {
                     class_name,
                     method_name,
@@ -514,7 +516,7 @@ pub(super) fn invoke(
         ("getSharedPreferences", preferences::FILE, [_, RegisterValue::String(file), Int(0)])
             if params == [STRING, "I"] =>
         {
-            Some(Ok(Some(RegisterValue::Preferences(file.clone()))))
+            Some(Ok(Some(RegisterValue::Preferences(file.to_string()))))
         }
         ("getSharedPreferences", _, _) => Some(Err(unsupported(reference, opcode))),
         ("getApplication", APPLICATION, [_]) if activity => Some(Ok(Some(instance.clone()))),

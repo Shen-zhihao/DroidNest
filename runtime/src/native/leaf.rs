@@ -1,10 +1,10 @@
-// A self-contained Android DSO may supply short, register-only jint functions.
+// A self-contained Android DSO may supply bounded arithmetic and string functions.
 // The host never maps executable memory or jumps to a guest address.
 use std::collections::{BTreeMap, BTreeSet};
 
 use elf::{ElfBytes, abi, endian::LittleEndian, section::SectionHeader};
 
-use super::{NativeProbe, ReadBudget, arithmetic::Leaf, metadata};
+use super::{Function, NativeProbe, ReadBudget, arithmetic::Leaf, metadata, strings::StringMethod};
 use crate::{DexFile, DexMethod};
 
 const ARM64: &str = "arm64-v8a";
@@ -14,7 +14,7 @@ const MAX_METHODS: usize = 32;
 pub(crate) struct Bindings {
     library: String,
     owner: String,
-    functions: BTreeMap<u32, Leaf>,
+    functions: BTreeMap<u32, Function>,
 }
 
 impl Bindings {
@@ -22,7 +22,7 @@ impl Bindings {
         self.owner == owner && self.library == library
     }
 
-    pub fn function(&self, method: u32) -> Option<&Leaf> {
+    pub fn function(&self, method: u32) -> Option<&Function> {
         self.functions.get(&method)
     }
 }
@@ -33,9 +33,10 @@ fn eligible(dex: &DexFile, method: &DexMethod) -> bool {
         && dex
             .method_reference(method.method_index)
             .is_some_and(|signature| {
-                signature.return_type == "I"
-                    && signature.parameter_types.len() <= 6
-                    && signature.parameter_types.iter().all(|ty| ty == "I")
+                StringMethod::supports(signature)
+                    || signature.return_type == "I"
+                        && signature.parameter_types.len() <= 6
+                        && signature.parameter_types.iter().all(|ty| ty == "I")
             })
 }
 
@@ -282,7 +283,11 @@ fn verify_lookup(
     Some(())
 }
 
-fn bind_image(bytes: &[u8], dex: &DexFile, methods: &[&DexMethod]) -> Option<BTreeMap<u32, Leaf>> {
+fn bind_image(
+    bytes: &[u8],
+    dex: &DexFile,
+    methods: &[&DexMethod],
+) -> Option<BTreeMap<u32, Function>> {
     // Reuse the diagnostic parser's ABI, visibility, version and name checks.
     let info = metadata::analyze(bytes, ARM64, dex, methods).ok()?;
     if info.jni_on_load
@@ -309,18 +314,56 @@ fn bind_image(bytes: &[u8], dex: &DexFile, methods: &[&DexMethod]) -> Option<BTr
         let end = start.checked_add(usize::try_from(symbol.st_size).ok()?)?;
         let code = elf.section_data(&section).ok()?.0.get(start..end)?;
         let name = names.get(symbol.st_name as usize).ok()?;
-        if exports.insert(name, code).is_some() {
+        if exports.insert(name, (symbol.st_value, code)).is_some() {
             return None;
         }
     }
     let mut functions = BTreeMap::new();
     for (method, binding) in methods.iter().zip(&info.matches) {
-        let arity = dex
-            .method_reference(method.method_index)?
-            .parameter_types
-            .len();
-        let code = exports.remove(binding.symbol.as_str())?;
-        functions.insert(method.method_index, Leaf::decode(code, arity)?);
+        let signature = dex.method_reference(method.method_index)?;
+        let (address, code) = exports.remove(binding.symbol.as_str())?;
+        let function = if StringMethod::supports(signature) {
+            Function::Strings(StringMethod::decode(code, address, signature, |at| {
+                literal(&elf, at)
+            })?)
+        } else {
+            Function::Integer(Leaf::decode(code, signature.parameter_types.len())?)
+        };
+        functions.insert(method.method_index, function);
     }
     (exports.is_empty() && functions.len() == methods.len()).then_some(functions)
+}
+
+// Only resolve ADR in the read-only, allocated string section of this ELF.
+// Neither the literal nor any guest-provided offset becomes a host pointer.
+fn literal<'a>(elf: &ElfBytes<'a, LittleEndian>, address: u64) -> Option<&'a [u8]> {
+    let mut candidates = elf.section_headers()?.iter().filter(|s| {
+        address >= s.sh_addr
+            && address - s.sh_addr < s.sh_size
+            && s.sh_flags & u64::from(abi::SHF_ALLOC) != 0
+    });
+    let section = candidates.next()?;
+    if candidates.next().is_some()
+        || section.sh_type != abi::SHT_PROGBITS
+        || section.sh_flags & u64::from(abi::SHF_WRITE | abi::SHF_EXECINSTR | abi::SHF_COMPRESSED)
+            != 0
+        || section.sh_flags & u64::from(abi::SHF_STRINGS) == 0
+        || section.sh_entsize != 1
+    {
+        return None;
+    }
+    mapped(elf, &section, false)?;
+    let segment = elf.segments()?.iter().find(|s| {
+        s.p_type == abi::PT_LOAD && address >= s.p_vaddr && address - s.p_vaddr < s.p_filesz
+    })?;
+    if segment.p_flags != abi::PF_R {
+        return None;
+    }
+    let bytes = elf
+        .section_data(&section)
+        .ok()?
+        .0
+        .get(usize::try_from(address - section.sh_addr).ok()?..)?;
+    let len = bytes.iter().take(4097).position(|&b| b == 0)?;
+    Some(&bytes[..len])
 }

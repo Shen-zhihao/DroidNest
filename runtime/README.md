@@ -39,6 +39,7 @@ To use the bounded JNI subset from Rust, open the archive with `SessionApk::open
 - `src/interpreter/composition.rs` binds content callbacks and supports a limited state-driven refresh after a Kotlin button callback. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
 - `src/view.rs` defines the serializable basic View model.
 - `src/native/leaf.rs` checks standalone ARM64 exports and `src/native/arithmetic.rs` interprets the supported integer instructions.
+- `src/native/strings.rs` interprets a restricted set of JNI table calls. `src/native/strings/env.rs` owns [local references and string buffers](../docs/runtime-protocol.md#managed-jni-strings).
 - `src/native.rs` adds optional read-only ELF and JNI diagnostics for blocked library requests during Application or Activity startup. The local macOS bundle includes the [elf crate license](third-party/elf-LICENSE-MIT).
 - `src/protocol.rs` defines the JSON response and session event envelopes.
 - `src/main.rs` implements the `droidnest-runtime` CLI.

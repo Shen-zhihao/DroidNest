@@ -9,7 +9,7 @@ import unittest
 
 
 class VerifyApkTests(unittest.TestCase):
-    def verify(self, view, *, changed_class=False, failed=False, startup=False, activity_native=False):
+    def verify(self, view, *, changed_class=False, failed=False, startup=False, activity_native=False, jni_error=False):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             apk = directory / "test.apk"
@@ -52,6 +52,10 @@ class VerifyApkTests(unittest.TestCase):
                     del error["startup"]
                     error["code"] = "native_library_unsupported"
                 events = [events[0], {"event": "error", "error": error}]
+            if jni_error:
+                events = [events[0], {"event": "error", "error": {
+                    "code": "invalid_jni_call", "operation": "Ltest/Main;->prefix"
+                }}]
             events.append({"event": "stopped"})
             result = subprocess.run(
                 [Path(__file__).with_name("verify-real-apk.sh").resolve(), apk],
@@ -88,6 +92,12 @@ class VerifyApkTests(unittest.TestCase):
         self.assertIsNone(report["startupFailure"])
         self.assertEqual(report["nativeReport"]["status"], "not_packaged")
         self.assertEqual(report["firstUnsupportedOperation"], "Ljava/lang/System;->loadLibrary")
+
+    def test_invalid_string_range_identifies_the_guest_method(self):
+        code, report = self.verify(None, jni_error=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["firstUnsupportedOperation"], "Ltest/Main;->prefix")
+        self.assertIsNone(report["viewEvent"])
 
     def test_empty_tree_fails_acceptance(self):
         code, report = self.verify({"type": "empty"})

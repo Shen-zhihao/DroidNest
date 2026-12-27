@@ -33,7 +33,8 @@
 - `runtime/src/interpreter/application.rs` runs bounded Android Application startup before the launcher, including Context and in-memory SharedPreferences. See `samples/views/` for a Java View APK.
 - `runtime/src/interpreter/widgets.rs` retains View identity and dispatches registered Java OnClickListener callbacks.
 - `runtime/src/interpreter/composition.rs` handles initial Compose content and restricted Kotlin Function0 button callbacks with `remember`, scalar keys and `mutableStateOf` updates. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
-- `runtime/src/native/leaf.rs` validates standalone ARM64 static JNI integer methods. `runtime/src/native/arithmetic.rs` interprets their instructions. See `samples/jni/` for the NDK counter.
+- `runtime/src/native/leaf.rs` validates standalone ARM64 static JNI methods. `runtime/src/native/arithmetic.rs` interprets their instructions. See `samples/jni/` for the NDK counter.
+- `runtime/src/native/strings.rs` handles typed `JNIEnv` calls, UTF-16 and modified UTF-8 strings, and call-scoped local references. See `samples/strings/`.
 - `runtime/src/native.rs` reports ABI, ELF dependencies and JNI name matches for blocked library requests with `session --native-report`. Guest native code is never loaded.
 - `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
 - `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.

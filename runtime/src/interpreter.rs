@@ -6,6 +6,7 @@ mod numeric;
 mod widgets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::dex::{DexCode, DexFile, DexMethod, DexMethodReference};
 use crate::layout::inflate_layout;
@@ -100,6 +101,8 @@ pub enum InterpreterError {
     },
     InvalidInstruction,
     InvalidOperand,
+    InvalidJniCall(String),
+    InvalidCallArgument(String),
     DivisionByZero,
     InvalidConstant,
     InvalidMethodReference,
@@ -131,7 +134,8 @@ impl InterpreterError {
             Self::InvalidRegister => "invalid_register",
             Self::InvalidRegisterAt { .. } => "invalid_register",
             Self::InvalidInstruction => "invalid_instruction",
-            Self::InvalidOperand => "invalid_operand",
+            Self::InvalidOperand | Self::InvalidCallArgument(_) => "invalid_operand",
+            Self::InvalidJniCall(_) => "invalid_jni_call",
             Self::DivisionByZero => "division_by_zero",
             Self::InvalidConstant => "invalid_constant",
             Self::InvalidMethodReference => "invalid_method_reference",
@@ -171,6 +175,13 @@ impl fmt::Display for InterpreterError {
                 "DEX instruction refers to register v{index}, but the method has {size} registers"
             ),
             Self::InvalidInstruction => write!(formatter, "invalid or truncated DEX instruction"),
+            Self::InvalidCallArgument(operation) => {
+                write!(formatter, "invalid argument type for {operation}")
+            }
+            Self::InvalidJniCall(_) => write!(
+                formatter,
+                "unsupported JNI argument, reference or string range"
+            ),
             Self::InvalidOperand => write!(formatter, "DEX operand has an unexpected type"),
             Self::DivisionByZero => write!(formatter, "integer division by zero"),
             Self::InvalidConstant => write!(formatter, "DEX constant is invalid"),
@@ -223,6 +234,9 @@ pub struct ActivityExecution {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RegisterValue {
+    // Only an untyped DEX constant zero may stand for either kind of value.
+    Zero,
+    Null,
     Int(i32),
     Wide(i64),
     WideHigh,
@@ -243,7 +257,7 @@ enum RegisterValue {
     Constructor,
     SetPolicy,
     Property,
-    String(String),
+    String(Arc<str>),
     Class(String),
     Instance { class_name: String, id: usize },
 
@@ -338,10 +352,13 @@ fn run_activity(
             if matches!(
                 error,
                 InterpreterError::ExecutionLimit
+                    | InterpreterError::InvalidJniCall(_)
                     | InterpreterError::NativeLibrary { .. }
                     | InterpreterError::UnsupportedMethod { native: true, .. }
             ) || site.in_initializer
-                || (site.depth == 0 && !state.composing)
+                || (!state.composing
+                    && (site.depth == 0
+                        || matches!(error, InterpreterError::InvalidCallArgument(_))))
             {
                 return Err(error);
             }
@@ -352,7 +369,8 @@ fn run_activity(
                     ..
                 } => format!("{class_name}->{method_name}"),
                 InterpreterError::ApplicationUnavailable(field) => field.clone(),
-                InterpreterError::NativeLibrary { operation, .. } => operation.clone(),
+                InterpreterError::NativeLibrary { operation, .. }
+                | InterpreterError::InvalidCallArgument(operation) => operation.clone(),
                 _ => method.clone(),
             };
             state.next_activity_class = None;
@@ -425,6 +443,7 @@ struct Execution {
     array_slots: usize,
     site: Site,
     objects: Vec<InstanceData>,
+    interned: BTreeMap<u32, Arc<str>>,
     reusable: Vec<usize>,
     pinned_array_slots: usize,
     root_view: Option<BasicView>,
@@ -442,6 +461,18 @@ struct Execution {
     statics: BTreeMap<u32, RegisterValue>,
 }
 impl Execution {
+    fn literal(&mut self, dex: &DexFile, index: u32) -> Result<RegisterValue, InterpreterError> {
+        let value = dex
+            .string_at(index)
+            .ok_or(InterpreterError::InvalidConstant)?;
+        Ok(RegisterValue::String(
+            self.interned
+                .entry(index)
+                .or_insert_with(|| Arc::from(value))
+                .clone(),
+        ))
+    }
+
     fn allocate(&mut self, descriptor: &str) -> RegisterValue {
         let id = self.reusable.pop().unwrap_or_else(|| {
             let id = self.objects.len();
@@ -459,6 +490,7 @@ const MAX_DEPTH: u8 = 8;
 const MAX_STARTUP_FRAMES: u8 = 12;
 
 fn method_frame<'a>(
+    dex: &DexFile,
     method: &'a DexMethod,
     parameter_values: &[RegisterValue],
 ) -> Result<(&'a DexCode, Vec<RegisterValue>), InterpreterError> {
@@ -472,6 +504,22 @@ fn method_frame<'a>(
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
     registers[usize::from(code.registers_size - code.ins_size)..]
         .clone_from_slice(parameter_values);
+    let signature = dex
+        .method_reference(method.method_index)
+        .ok_or(InterpreterError::InvalidMethodReference)?;
+    let mut slot = usize::from(code.registers_size - code.ins_size)
+        + usize::from(method.access_flags & 8 == 0);
+    for ty in &signature.parameter_types {
+        if ty.starts_with(['[', 'L']) && matches!(registers.get(slot), Some(RegisterValue::Int(0)))
+        {
+            registers[slot] = RegisterValue::Null;
+        }
+        slot += if matches!(ty.as_str(), "J" | "D") {
+            2
+        } else {
+            1
+        };
+    }
     Ok((code, registers))
 }
 
@@ -489,7 +537,7 @@ fn execute_method<'a>(
     if call_depth > MAX_DEPTH || state.app.suspended_frames + call_depth >= MAX_STARTUP_FRAMES {
         return Err(InterpreterError::ExecutionLimit);
     }
-    let (mut code, mut registers) = method_frame(method, parameter_values)?;
+    let (mut code, mut registers) = method_frame(dex, method, parameter_values)?;
     let declared_result = result_opcode(
         &dex.method_reference(method.method_index)
             .ok_or(InterpreterError::InvalidMethodReference)?
@@ -575,19 +623,31 @@ fn execute_method<'a>(
                     return Err(InterpreterError::InvalidOperand);
                 }
                 let source = usize::from(instruction >> 8);
-                let value = get_register(&registers, source)?;
-                if state.dispatching {
-                    use RegisterValue::{Int, Object, Wide, WideHigh};
-                    match (opcode, &value) {
-                        (OP_RETURN_OBJECT, Int(0)) | (OP_RETURN, Int(_)) => {}
-                        (OP_RETURN_OBJECT, Int(_) | Wide(_) | WideHigh | Object)
-                        | (OP_RETURN, _) => return Err(InterpreterError::InvalidOperand),
-                        _ => {}
+                let raw = raw_register(&registers, source)?;
+                use RegisterValue::{Int, Null, Object, Wide, WideHigh, Zero};
+                let value = match (opcode, raw) {
+                    (OP_RETURN, Zero) => Int(0),
+                    (OP_RETURN, word @ Int(_)) => word,
+                    (OP_RETURN_WIDE, wide @ Wide(_)) => {
+                        check_pair(&registers, source)?;
+                        wide
                     }
-                }
-                if opcode == OP_RETURN_WIDE {
-                    check_pair(&registers, source)?;
-                }
+                    (OP_RETURN_OBJECT, Zero) => Null,
+                    (OP_RETURN_OBJECT, Object) if state.dispatching => {
+                        return Err(InterpreterError::InvalidOperand);
+                    }
+                    (OP_RETURN_OBJECT, object)
+                        if !matches!(object, Int(_) | Wide(_) | WideHigh) =>
+                    {
+                        object
+                    }
+                    _ => {
+                        return Err(InterpreterError::InvalidCallArgument(format!(
+                            "{}->{}",
+                            method.declaring_class, method.name
+                        )));
+                    }
+                };
                 return Ok(Some(value));
             }
             OP_MOVE_RESULT | OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
@@ -607,6 +667,7 @@ fn execute_method<'a>(
                     if matches!(value, RegisterValue::Wide(_) | RegisterValue::WideHigh) {
                         return Err(InterpreterError::InvalidOperand);
                     }
+                    let value = typed_zero(value, opcode == OP_MOVE_RESULT_OBJECT);
                     set_register(&mut registers, destination, value)?;
                 }
                 program_counter += 1;
@@ -653,7 +714,7 @@ fn execute_method<'a>(
                 set_register(
                     &mut registers,
                     destination,
-                    RegisterValue::Int(i32::from(literal)),
+                    literal_word(i32::from(literal)),
                 )?;
                 program_counter += 1;
             }
@@ -665,7 +726,7 @@ fn execute_method<'a>(
                         .ok_or(InterpreterError::InvalidInstruction)?
                         .to_le_bytes(),
                 ));
-                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                set_register(&mut registers, destination, literal_word(literal))?;
                 program_counter += 2;
             }
             OP_CONST => {
@@ -684,7 +745,7 @@ fn execute_method<'a>(
                     high as u8,
                     (high >> 8) as u8,
                 ]);
-                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                set_register(&mut registers, destination, literal_word(literal))?;
                 program_counter += 3;
             }
             OP_CONST_HIGH16 => {
@@ -695,7 +756,7 @@ fn execute_method<'a>(
                         .ok_or(InterpreterError::InvalidInstruction)?
                         .to_le_bytes(),
                 )) << 16;
-                set_register(&mut registers, destination, RegisterValue::Int(literal))?;
+                set_register(&mut registers, destination, literal_word(literal))?;
                 program_counter += 2;
             }
             OP_CONST_STRING => {
@@ -704,13 +765,10 @@ fn execute_method<'a>(
                     .instructions
                     .get(program_counter + 1)
                     .ok_or(InterpreterError::InvalidInstruction)?;
-                let value = dex
-                    .string_at(u32::from(string_index))
-                    .ok_or(InterpreterError::InvalidConstant)?;
                 set_register(
                     &mut registers,
                     destination,
-                    RegisterValue::String(value.to_string()),
+                    state.literal(dex, u32::from(string_index))?,
                 )?;
                 program_counter += 2;
             }
@@ -725,13 +783,10 @@ fn execute_method<'a>(
                     .get(program_counter + 2)
                     .ok_or(InterpreterError::InvalidInstruction)?;
                 let string_index = u32::from(low) | (u32::from(high) << 16);
-                let value = dex
-                    .string_at(string_index)
-                    .ok_or(InterpreterError::InvalidConstant)?;
                 set_register(
                     &mut registers,
                     destination,
-                    RegisterValue::String(value.to_string()),
+                    state.literal(dex, string_index)?,
                 )?;
                 program_counter += 3;
             }
@@ -791,7 +846,7 @@ fn execute_method<'a>(
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let value = get_register(&registers, register)?;
                 if state.dispatching
-                    && !matches!(value, RegisterValue::Int(0))
+                    && !matches!(value, RegisterValue::Int(0) | RegisterValue::Null)
                     && !reference_matches(&value, dex, target)
                 {
                     return Err(InterpreterError::InvalidOperand);
@@ -930,7 +985,11 @@ fn execute_method<'a>(
                     if let RegisterValue::Wide(n) = value {
                         set_wide(&mut registers, a, n)?;
                     } else {
-                        set_register(&mut registers, a, value)?;
+                        set_register(
+                            &mut registers,
+                            a,
+                            typed_zero(value, field.field_type.starts_with(['L', '['])),
+                        )?;
                     }
                 } else if let RegisterValue::Instance { id, .. } = receiver {
                     state.objects[id]
@@ -967,7 +1026,7 @@ fn execute_method<'a>(
                     if let RegisterValue::Wide(n) = item {
                         set_wide(&mut registers, a, *n)?;
                     } else {
-                        set_register(&mut registers, a, item.clone())?;
+                        set_register(&mut registers, a, typed_zero(item.clone(), opcode == 0x46))?;
                     }
                 } else {
                     *item = get_register(&registers, a)?;
@@ -1020,7 +1079,7 @@ fn execute_method<'a>(
                     let value = if let Some(value) = state.statics.get(&idx) {
                         value.clone()
                     } else if let Some(value) = field.initial_value {
-                        static_field_value(dex, value)?
+                        static_field_value(state, dex, value)?
                     } else if field.access_flags.is_some() && state.initialized.contains(owner) {
                         default_field_value(&field.field_type)
                     } else if opcode == OP_SGET_OBJECT
@@ -1062,7 +1121,11 @@ fn execute_method<'a>(
                     if let RegisterValue::Wide(n) = value {
                         set_wide(&mut registers, reg, n)?;
                     } else {
-                        set_register(&mut registers, reg, value)?;
+                        set_register(
+                            &mut registers,
+                            reg,
+                            typed_zero(value, field.field_type.starts_with(['L', '['])),
+                        )?;
                     }
                 }
                 program_counter += 2;
@@ -1111,6 +1174,8 @@ fn execute_method<'a>(
                     return Err(InterpreterError::InvalidOperand);
                 }
                 let should_branch = match (left, right) {
+                    (RegisterValue::Null, RegisterValue::Int(0))
+                    | (RegisterValue::Int(0), RegisterValue::Null) => opcode == OP_IF_EQ,
                     (RegisterValue::Int(left), RegisterValue::Int(right)) => match opcode {
                         OP_IF_EQ => left == right,
                         OP_IF_NE => left != right,
@@ -1119,6 +1184,11 @@ fn execute_method<'a>(
                         OP_IF_GT => left > right,
                         OP_IF_LE => left <= right,
                         _ => false,
+                    },
+                    (RegisterValue::String(left), RegisterValue::String(right)) => match opcode {
+                        OP_IF_EQ => Arc::ptr_eq(&left, &right),
+                        OP_IF_NE => !Arc::ptr_eq(&left, &right),
+                        _ => return Err(InterpreterError::InvalidOperand),
                     },
                     (left, right) => match opcode {
                         OP_IF_EQ => left == right,
@@ -1144,6 +1214,7 @@ fn execute_method<'a>(
                 let value = get_register(&registers, register)?;
                 let value = match value {
                     RegisterValue::Int(value) => value,
+                    RegisterValue::Null if matches!(opcode, OP_IF_EQZ | OP_IF_NEZ) => 0,
                     RegisterValue::Object
                         if state.composing || state.app.starting || state.dispatching =>
                     {
@@ -1254,15 +1325,46 @@ fn execute_method<'a>(
                 let method_reference = dex
                     .method_reference(method_index)
                     .ok_or(InterpreterError::InvalidMethodReference)?;
-                let arguments = argument_registers
+                let mut arguments = argument_registers
                     .iter()
-                    .map(|register| get_register(&registers, usize::from(*register)))
+                    .map(|register| raw_register(&registers, usize::from(*register)))
                     .collect::<Result<Vec<_>, _>>()?;
                 // 35c/3rc count words. The high word must follow its low
                 // register in the original frame, not just in the argument copy.
                 let mut word =
                     usize::from(!matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE));
+                if word == 1
+                    && matches!(
+                        arguments.first(),
+                        Some(RegisterValue::Null | RegisterValue::Zero)
+                    )
+                {
+                    arguments[0] = RegisterValue::Int(0);
+                }
                 for descriptor in &method_reference.parameter_types {
+                    let arg = arguments
+                        .get_mut(word)
+                        .ok_or(InterpreterError::InvalidOperand)?;
+                    let reference_type = descriptor.starts_with(['L', '[']);
+                    // A typed null or a computed zero must keep its type even
+                    // through ordinary DEX helpers on the way to a native call.
+                    if matches!(
+                        (&*arg, reference_type),
+                        (RegisterValue::Null, false) | (RegisterValue::Int(0), true)
+                    ) {
+                        let owner = &method_reference.declaring_class;
+                        let operation = format!("{owner}->{}", method_reference.name);
+                        if matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE)
+                            && lookup_method(dex, owner, method_reference, true)
+                                .is_some_and(|m| m.access_flags & 0x100 != 0)
+                        {
+                            return Err(InterpreterError::InvalidJniCall(operation));
+                        }
+                        return Err(InterpreterError::InvalidCallArgument(operation));
+                    }
+                    if matches!(arg, RegisterValue::Zero | RegisterValue::Null) {
+                        *arg = RegisterValue::Int(0);
+                    }
                     if matches!(descriptor.as_str(), "J" | "D") {
                         check_pair(&arguments, word)?;
                         if argument_registers[word].checked_add(1)
@@ -1314,7 +1416,7 @@ fn execute_method<'a>(
                     if state.app.starting {
                         state.site = Site::entry(method);
                     }
-                    (code, registers) = method_frame(method, &arguments)?;
+                    (code, registers) = method_frame(dex, method, &arguments)?;
                     pending_result = None;
                     expected_move = None;
                     program_counter = 0;
@@ -1528,28 +1630,44 @@ fn invoke_bridge(
             .method_reference(target.method_index)
             .ok_or(InterpreterError::InvalidMethodReference)?;
         let unbound = || unsupported_target(actual, opcode, true);
-        let leaf = state
+        use crate::native::{Argument, ReturnValue};
+        let function = state
             .native_methods
             .as_ref()
             .and_then(|bindings| bindings.function(target.method_index))
             .ok_or_else(unbound)?;
-        let mut args = [0; 6];
-        if arguments.len() > args.len() {
-            return Err(unbound());
-        }
-        for (slot, arg) in args.iter_mut().zip(&arguments) {
-            let RegisterValue::Int(n) = arg else {
-                return Err(InterpreterError::InvalidOperand);
+        let invalid = || {
+            InterpreterError::InvalidJniCall(format!("{}->{}", actual.declaring_class, actual.name))
+        };
+        let mut args = [Argument::Int(0); 6];
+        let args = args.get_mut(..arguments.len()).ok_or_else(unbound)?;
+        for ((slot, reg), ty) in args
+            .iter_mut()
+            .zip(argument_registers)
+            .zip(&actual.parameter_types)
+        {
+            let raw = registers
+                .get(usize::from(*reg))
+                .ok_or(InterpreterError::InvalidRegister)?;
+            *slot = match (raw, ty.as_str()) {
+                (RegisterValue::Zero | RegisterValue::Null, "Ljava/lang/String;") => Argument::Null,
+                (RegisterValue::String(text), "Ljava/lang/String;") => Argument::Text(text),
+                (RegisterValue::Zero, "I") => Argument::Int(0),
+                (RegisterValue::Int(n), "I") => Argument::Int(*n),
+                _ => return Err(invalid()),
             };
-            *slot = *n;
         }
-        let value = leaf.call(&args[..arguments.len()]).ok_or_else(unbound)?;
-        state.spent += leaf.cost();
+        let (value, cost) = function.call(args).ok_or_else(invalid)?;
+        state.spent += cost;
         if state.spent > MAX_EXECUTION_INSTRUCTIONS {
             return Err(InterpreterError::ExecutionLimit);
         }
         state.jni_calls += 1;
-        return Ok(Some(RegisterValue::Int(value)));
+        return Ok(Some(match value {
+            ReturnValue::Int(n) => RegisterValue::Int(n),
+            ReturnValue::Text(text) => RegisterValue::String(text),
+            ReturnValue::Null => RegisterValue::Null,
+        }));
     }
     if is_static
         && class_name == "Ljava/lang/Integer;"
@@ -1558,7 +1676,7 @@ fn invoke_bridge(
         && return_type == "Ljava/lang/String;"
         && let [RegisterValue::Int(n)] = arguments.as_slice()
     {
-        return Ok(Some(RegisterValue::String(n.to_string())));
+        return Ok(Some(RegisterValue::String(n.to_string().into())));
     }
     // On the initial Compose attachment the Activity is the decor view's
     // lifecycle / model / saved-state owner, if it implements that interface.
@@ -2043,6 +2161,7 @@ fn default_field_value(field_type: &str) -> RegisterValue {
 }
 
 fn static_field_value(
+    state: &mut Execution,
     dex: &DexFile,
     value: crate::dex::StaticValue,
 ) -> Result<RegisterValue, InterpreterError> {
@@ -2050,11 +2169,7 @@ fn static_field_value(
     Ok(match value {
         StaticValue::Int(n) => RegisterValue::Int(n),
         StaticValue::Wide(n) => RegisterValue::Wide(n),
-        StaticValue::String(idx) => RegisterValue::String(
-            dex.string_at(idx)
-                .ok_or(InterpreterError::InvalidConstant)?
-                .into(),
-        ),
+        StaticValue::String(idx) => state.literal(dex, idx)?,
         StaticValue::Class(idx) => RegisterValue::Class(
             dex.type_descriptor_at(idx)
                 .ok_or(InterpreterError::InvalidConstant)?
@@ -2088,7 +2203,35 @@ fn descriptor_to_class_name(descriptor: &str) -> Option<String> {
         .map(|value| value.replace('/', "."))
 }
 
+fn literal_word(value: i32) -> RegisterValue {
+    if value == 0 {
+        RegisterValue::Zero
+    } else {
+        RegisterValue::Int(value)
+    }
+}
+
+fn typed_zero(value: RegisterValue, is_ref: bool) -> RegisterValue {
+    if is_ref && value == RegisterValue::Int(0) {
+        RegisterValue::Null
+    } else {
+        value
+    }
+}
+
+// Only an untyped literal can be read as an integer zero. Moves, calls
+// and returns retain the distinction until the destination type is known.
 fn get_register(
+    registers: &[RegisterValue],
+    index: usize,
+) -> Result<RegisterValue, InterpreterError> {
+    match raw_register(registers, index)? {
+        RegisterValue::Zero => Ok(RegisterValue::Int(0)),
+        value => Ok(value),
+    }
+}
+
+fn raw_register(
     registers: &[RegisterValue],
     index: usize,
 ) -> Result<RegisterValue, InterpreterError> {
@@ -2137,7 +2280,7 @@ fn copy_register(
         let value = wide_value(registers, source)?;
         set_wide(registers, dest, value)
     } else {
-        let value = get_register(registers, source)?;
+        let value = raw_register(registers, source)?;
         set_register(registers, dest, value)
     }
 }

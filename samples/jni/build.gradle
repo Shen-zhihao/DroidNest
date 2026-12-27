@@ -14,19 +14,5 @@ android {
     }
 }
 
-// A self-contained Android library with no startup hooks or system dependencies.
-def nativeRoot = layout.buildDirectory.dir('generated/counter')
-android.sourceSets.main.jniLibs.srcDir(nativeRoot)
-def compileCounter = tasks.register('compileCounter', Exec) {
-    def host = System.getProperty('os.name') == 'Mac OS X' ? 'darwin-x86_64' : 'linux-x86_64'
-    def toolchain = new File(android.ndkDirectory, "toolchains/llvm/prebuilt/${host}/bin")
-    def source = file('src/main/c/counter.c')
-    def output = nativeRoot.get().file('arm64-v8a/libcounter.so').asFile
-    inputs.file(source)
-    outputs.file(output)
-    doFirst { output.parentFile.mkdirs() }
-    commandLine new File(toolchain, 'aarch64-linux-android24-clang'),
-        '-O2', '-shared', '-fPIC', '-nostdlib', '-fwrapv', '-Wl,-soname,libcounter.so',
-        '-Wl,--no-undefined', '-o', output, source
-}
-tasks.named('preBuild').configure { dependsOn compileCounter }
+ext.libraryName = 'counter'
+apply from: '../ndk-library.gradle'

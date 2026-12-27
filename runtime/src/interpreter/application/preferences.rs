@@ -10,7 +10,7 @@ const EDITOR: &str = "Landroid/content/SharedPreferences$Editor;";
 
 #[derive(Clone)]
 enum Value {
-    Text(String),
+    Text(std::sync::Arc<str>),
     Integer(i32),
     Boolean(bool),
 }
@@ -115,7 +115,7 @@ impl Preferences {
                     }
                     _ => return None,
                 };
-                pending.changes.insert(key.clone(), value);
+                pending.changes.insert(key.to_string(), value);
                 Some(Ok(Some(editor.clone())))
             }
             _ => None,

@@ -6,6 +6,13 @@ import Testing
 @MainActor
 struct RustRuntimeSessionTests {
   @Test
+  func invalidJniArgumentsHaveAFriendlyExplanation() {
+    let error = RustRuntimeSessionError.rejected(code: "invalid_jni_call")
+    #expect(error.localizedDescription.contains("参数"))
+    #expect(!error.localizedDescription.contains("JNI"))
+  }
+
+  @Test
   func nativeLibraryFailureStopsBeforeActivityAndUsesAFriendlyMessage() throws {
     let directory = try TemporaryDirectory()
     let runtimeURL = try directory.writeExecutable(

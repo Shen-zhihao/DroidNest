@@ -1,12 +1,13 @@
 # APK Compatibility Matrix
 
-Three SDK-built APKs rendered a first frame and responded to button clicks. Airhand stopped during Application initialization. All four APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
+Four SDK-built APKs rendered a first frame and responded to button clicks. Airhand stopped during Application initialization. All five APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
 
 | APK | Package / version | Launcher | DEX containing Application and Activity | Session result | macOS host |
 | --- | --- | --- | --- | --- | --- |
 | [Kotlin Compose](../samples/compose) | `dev.droidnest.sample` / `1.0` | `dev.droidnest.sample.MainActivity` | `037`, `classes3.dex` | `rendered`, title, Spacer, Row with `Ready` and `Continue` | Verified in an offscreen Activity window |
 | [Java Views](../samples/views) | `dev.droidnest.views` / `1.0` | `dev.droidnest.views.MainActivity` | `037`, `classes2.dex` | `rendered`, vertical LinearLayout with package name and `Continue` | Verified in a second offscreen Activity window |
 | [NDK JNI counter](../samples/jni) | `dev.droidnest.counter` / `1.0` | `dev.droidnest.counter.MainActivity` | `037`, `classes2.dex` | `rendered`, initial value 13 and two working step buttons | File-open handler, offscreen mouse events and catalog reload verified |
+| [NDK JNI strings](../samples/strings) | `dev.droidnest.strings` / `1.0` | `dev.droidnest.strings.MainActivity` | `037`, `classes2.dex` | `rendered`, seven initial JNI calls and a Unicode message | Offscreen mouse clicks, repeated open and catalog restart verified |
 | Airhand release | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | `application_startup_failed`, no active Activity or View | Reported an unsupported Android native library and released the session |
 
 ## What ran
@@ -18,15 +19,21 @@ Three SDK-built APKs rendered a first frame and responded to button clicks. Airh
 - Airhand SHA-256 `22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c` reached `app.airhand.android.AirhandApp.onCreate`. Its call to `Native.init` triggers `Lapp/airhand/android/core/Native;-><clinit>`. PC 9, opcode `0x71` invokes `Ljava/lang/System;->loadLibrary` for `airhand_android`. The APK contains `libairhand_android.so` for both listed ABIs. The runtime reports `native_library_unsupported` before any Activity, with `ready → error → stopped`. The helper exits 0 and the verifier exits 1 as expected for a blocked launch.
 - DroidNest matched all 26 native declarations of `Lapp/airhand/android/core/Native;` to candidate JNI exports in each ABI. Neither library exports `JNI_OnLoad`. The Android NDK `llvm-readelf` tool independently confirmed both export lists and direct dependencies via a read-only pipe. Each exports `Java_app_airhand_android_core_Native_init` and declares `liblog.so`, `libdl.so`, `libm.so` and `libc.so` as dynamic dependencies. The ABI and symbol are present. Executing them requires an Android-compatible native environment and a JNI bridge. The test did not load the library.
 - The separate Activity-only regression still exercises Airhand MainActivity and TvActivity up to `LE1/g;->b`, PC 141, opcode `0x62`. Those probes omit Application initialization and encounter the uninitialized `AirhandApp.m`. They provide no evidence of a working Airhand screen.
-- The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java Views sample has no native ABI entries. The JNI counter packages only `arm64-v8a`. Its function bytes are input to a Rust interpreter. No library is loaded by macOS.
+- The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java Views sample has no native ABI entries. Both NDK samples package only `arm64-v8a`. Their function bytes are input to a Rust interpreter. No library is loaded by macOS.
 
 ## Native library checks
 
-`scripts/verify-real-apk.sh` includes the optional [native report](runtime-protocol.md#optional-native-library-report) as `nativeReport`. The report is null on all three successful samples. A temporary NDK probe based on the Java project (`dev.droidnest.views` 1.0, DEX 037, launcher `dev.droidnest.views.MainActivity`) stopped at `System.loadLibrary("probe")` before any Activity or View. For `arm64-v8a`, `armeabi-v7a`, `x86` and `x86_64` the report found `JNI_OnLoad` and three matching exports, including two overloads and a method with an underscore. All four lists agreed with `llvm-readelf`. No APKs or native binaries are distributed with this repository.
+`scripts/verify-real-apk.sh` includes the optional [native report](runtime-protocol.md#optional-native-library-report) as `nativeReport`. The report is null on all four successful samples. A temporary NDK probe based on the Java project (`dev.droidnest.views` 1.0, DEX 037, launcher `dev.droidnest.views.MainActivity`) stopped at `System.loadLibrary("probe")` before any Activity or View. For `arm64-v8a`, `armeabi-v7a`, `x86` and `x86_64` the report found `JNI_OnLoad` and three matching exports, including two overloads and a method with an underscore. All four lists agreed with `llvm-readelf`. No APKs or native binaries are distributed with this repository.
 
 ### Controlled JNI comparison
 
 The [counter source](../samples/jni/src/main/c/counter.c) computes `3 × value + 1` on launch and `value + delta` on each click. A second build changed only the C expressions to `3 × value + 9` and `value - delta`. The manifests and both DEX files were byte-identical. With the same inputs the alternate APK returned `21 → 14 → 21 → 28 → 35 → 28`. Both builds passed 10,000 checked click requests. A third build adding `JNI_OnLoad` was rejected during `MainActivity.<clinit>` at `System.loadLibrary` before any Activity or View event. The native report identified the hook. These local variants share the sample package, launcher, ABI and version.
+
+### String identity and lifetime
+
+The [strings sample](../samples/strings/src/main/java/dev/droidnest/strings/MainActivity.java) checks `local(null)`, compares a JNI alias with its source by reference and verifies a new copy by both identity and `String.equals`. Its [NDK functions](../samples/strings/src/main/c/strings.c) create the window heading from an ELF literal. The collapsed message `你好 🌱` has 5 UTF-16 units and 13 modified UTF-8 bytes. The expanded `你好 🌱 DroidNest` has 15 and 23. The macOS window displayed the counts on one line at 360 × 480 points.
+
+A second build kept the manifest and both DEX files identical and changed only the C title and length calls. The displayed title changed from `JNI · Strings` to `NDK · Strings` and the two counts swapped. Additional local variants exercised an embedded NUL, an input-dependent prefix, a deleted local handle, an unsupported JNI entry and a split surrogate pair. The last three stopped before Activity creation. The split pair returned `invalid_jni_call` at `MainActivity.prefix`. The other two returned `native_library_unsupported` at `System.loadLibrary`. The variants used the same package, version, launcher, ABI and DEX version as the strings sample.
 
 ## Repeated input
 
@@ -40,12 +47,14 @@ These checks called the AppKit delegate directly. Actual Finder double-click rou
 
 ## Reproduce
 
-Build the tracked samples with an Android SDK (platform 35), Gradle 8.11.1 and JDK 21. The counter also needs Android NDK 27.2.12479018 to compile its C source on macOS or Linux. APKs, signing material and machine-specific paths stay outside version control. The verifier records the supplied APK path in its JSON.
+Build the tracked samples with an Android SDK (platform 35), Gradle 8.11.1 and JDK 21. The JNI samples also need Android NDK 27.2.12479018 to compile their C sources on macOS or Linux. APKs, signing material and machine-specific paths stay outside version control. The verifier records the supplied APK path in its JSON.
 
 ```bash
 gradle --no-daemon -p samples/compose assembleDebug
 gradle --no-daemon -p samples/views assembleDebug
 gradle --no-daemon -p samples/jni assembleDebug
+gradle --no-daemon -p samples/strings assembleDebug
+export DROIDNEST_STRINGS_APK="$PWD/samples/strings/build/outputs/apk/debug/strings-debug.apk"
 export DROIDNEST_JNI_APK="$PWD/samples/jni/build/outputs/apk/debug/jni-debug.apk"
 export DROIDNEST_COMPOSE_APK="$PWD/samples/compose/build/outputs/apk/debug/sample-debug.apk"
 export DROIDNEST_VIEWS_APK="$PWD/samples/views/build/outputs/apk/debug/views-debug.apk"
@@ -57,11 +66,12 @@ python3 -B scripts/test_verify_real_apk.py
 ./scripts/verify-real-apk.sh "$DROIDNEST_COMPOSE_APK"
 ./scripts/verify-real-apk.sh "$DROIDNEST_VIEWS_APK"
 ./scripts/verify-real-apk.sh "$DROIDNEST_JNI_APK"
+./scripts/verify-real-apk.sh "$DROIDNEST_STRINGS_APK"
 # Expected exit 1 until the native library dependency is supported.
 ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
 ```
 
-Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. Build all three current samples before running the interactive tests in `runtime/tests/input.rs`. The opt-in Swift tests import the APKs with a temporary catalog and dispatches clicks through the same AppModel used by SwiftUI. Set `DROIDNEST_RUNTIME_PATH` and the corresponding sample APK paths to enable them. The shell verifier checks startup and shutdown without sending clicks. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. A diagnostic View can pass the lifecycle check. Require `viewKind: rendered` and compare the expected controls for a first-frame check. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
+Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. Build all four current samples before running the interactive tests in `runtime/tests/input.rs`. The opt-in Swift tests import the APKs with a temporary catalog and dispatches clicks through the same AppModel used by SwiftUI. Set `DROIDNEST_RUNTIME_PATH` and the corresponding sample APK paths to enable them. The shell verifier checks startup and shutdown without sending clicks. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. A diagnostic View can pass the lifecycle check. Require `viewKind: rendered` and compare the expected controls for a first-frame check. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
 
 ## Limits
 

@@ -42,6 +42,8 @@ public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
         return "安装包的应用入口不在当前可加载的代码中。"
       case "application_startup_failed":
         return "应用初始化失败，暂时无法打开。"
+      case "invalid_jni_call":
+        return "应用传入的原生方法参数或字符串范围无效。"
       case "native_library_unsupported":
         return "此应用依赖当前版本无法运行的 Android 原生库。"
       case "execution_limit":
@@ -764,8 +766,10 @@ private struct RuntimeSessionErrorEnvelope: Decodable {
   let startup: Startup?
 
   var launchCode: String {
-    if code == "application_startup_failed", startup?.cause == "native_library_unsupported" {
-      return "native_library_unsupported"
+    if code == "application_startup_failed", let cause = startup?.cause,
+      cause == "native_library_unsupported" || cause == "invalid_jni_call"
+    {
+      return cause
     }
     return code
   }

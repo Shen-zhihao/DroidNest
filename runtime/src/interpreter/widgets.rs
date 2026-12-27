@@ -96,12 +96,12 @@ impl Execution {
     ) -> Result<RegisterValue, InterpreterError> {
         use RegisterValue::{Instance, String as Text};
         Ok(match (name, args) {
-            ("text", [Text(s)]) => self.new_view(TEXT_VIEW, BasicView::text(s)),
-            ("button", [Text(s)]) => self.new_view(BUTTON, BasicView::button(s)),
+            ("text", [Text(s)]) => self.new_view(TEXT_VIEW, BasicView::text(s.as_ref())),
+            ("button", [Text(s)]) => self.new_view(BUTTON, BasicView::button(s.as_ref())),
             ("image", [Text(s)]) => self.new_view(
                 "Landroid/widget/ImageView;",
                 BasicView::Image {
-                    system_name: s.clone(),
+                    system_name: s.to_string(),
                 },
             ),
             ("column", []) => self.new_view(LINEAR, BasicView::column()),
@@ -286,7 +286,7 @@ impl Widgets {
             ("setClickable", [Int(value)]) if params == ["Z"] => node.clickable = *value != 0,
             ("setText", [value]) if dex.is_subtype(owner, TEXT_VIEW) => {
                 let text = match value {
-                    Text(text) if params == ["Ljava/lang/CharSequence;"] => text.clone(),
+                    Text(text) if params == ["Ljava/lang/CharSequence;"] => text.to_string(),
                     Int(resource_id) if params == ["I"] => resources
                         .and_then(|table| table.table.resolve_string(*resource_id as u32))
                         .map(str::to_owned)

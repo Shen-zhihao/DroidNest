@@ -228,7 +228,7 @@ private struct RuntimeViewRenderer: View {
           RuntimeViewRenderer(
             node: child,
             onInput: onInput,
-            usesDefaultPadding: usesDefaultPadding
+            usesDefaultPadding: false
           )
         }
       }
@@ -239,7 +239,7 @@ private struct RuntimeViewRenderer: View {
           RuntimeViewRenderer(
             node: child,
             onInput: onInput,
-            usesDefaultPadding: usesDefaultPadding
+            usesDefaultPadding: false
           )
         }
       }
@@ -249,7 +249,7 @@ private struct RuntimeViewRenderer: View {
         RuntimeViewRenderer(
           node: child,
           onInput: onInput,
-          usesDefaultPadding: usesDefaultPadding
+          usesDefaultPadding: false
         )
         .padding(CGFloat(padding))
       }

@@ -100,15 +100,29 @@ On startup failure the session emits an `error` with `error.startup`. There is n
 
 A normal session can interpret a small subset of `arm64-v8a` JNI leaf functions in Rust. The runtime reads the selected bytes directly from the same APK archive as the DEX. It never calls a host linker, grants executable permissions or jumps to a guest address. No Android image or host-side NDK installation is needed to run the built fixture.
 
-- The declaring class must request its own library from `<clinit>`. A session supports one standalone library, up to 1 MiB compressed and decompressed, with 1–32 static native methods. Each signature must return a Java `int` and accept up to six `int` arguments. A DEX containing the `CriticalNative` marker is conservatively excluded because it can use a different calling convention.
+- The declaring class must request its own library from `<clinit>`. A session supports one standalone library, up to 1 MiB compressed and decompressed, with 1–32 static native methods. Signatures accept up to six `int` or `java.lang.String` arguments and return one of those types. A DEX containing the `CriticalNative` marker is conservatively excluded because it can use a different calling convention.
 - Binding checks the little-endian ARM64 ELF, disjoint 4 KiB page mappings, dynamic symbol and string tables, GNU or SysV symbol lookup and the JNI names. All declarations must bind to distinct exports. Libraries using platform dependencies, relocations, initialization hooks, versions, dynamic registration or additional exports fall outside this subset.
-- Each function consists of up to 16 instructions including a final `RET`. The interpreter accepts a subset of 32-bit moves, adds, subtracts and multiply-adds. Parameters begin in `w2`, the result is read from `w0` and arithmetic wraps at 32 bits. Initial reads of the JNI environment and class arguments are unavailable. There is no guest memory access, stack, branch, system call or `JNIEnv` function table. A full validation pass precedes binding. The runtime charges the interpreted instructions to the calling event.
+- Each integer-only function consists of up to 16 instructions including a final `RET`. The interpreter accepts a subset of 32-bit moves, adds, subtracts and multiply-adds. Parameters begin in `w2`, the result is read from `w0` and arithmetic wraps at 32 bits. Integer-only functions have no JNI environment access, stack operations or branches. A full validation pass precedes binding. The runtime charges the interpreted instructions to the calling event.
 - When the first active use happens on a click, the session retains the archive until the binding can be made. The session keeps validated instruction data for subsequent clicks. Unsupported libraries remain `native_library_unsupported`. An unbound native method fails with `unsupported_method`.
 - A successful `view` or click `ack` can include `interpretedJniCalls`, the number of completed JNI calls in that event. The field is absent for zero calls. `--native-report` controls failure diagnostics only.
 
 ```json
 {"event":"view","interpretedJniCalls":1,"view":{"type":"text","text":"13"}}
 ```
+
+### Managed JNI strings
+
+A separate ARM64 subset handles static JNI methods with a string parameter or return type. The interpreter validates a straight-line sequence of up to 64 instructions. It supports register moves, a bounded save area for preserved registers, loads from the virtual JNI table, calls through known table entries and read-only string literals addressed by `ADR` or `ADRP` plus `ADD`. The guest has no general memory, branch, syscall or host pointer access.
+
+| Interfaces | Behavior |
+| --- | --- |
+| `NewLocalRef`, `DeleteLocalRef` | Aliases preserve object identity. Deleting one handle leaves other handles live. A null local reference round-trips as null. |
+| `GetStringLength`, `GetStringChars`, `NewString`, `ReleaseStringChars` | Lengths count UTF-16 code units. A requested prefix must fit the borrowed buffer and end on a complete Unicode scalar. |
+| `GetStringUTFLength`, `GetStringUTFChars`, `NewStringUTF`, `ReleaseStringUTFChars` | Lengths count modified UTF-8 bytes without the final terminator. NUL uses two bytes and supplementary characters use two three-byte surrogate encodings. |
+
+One invocation owns its local references and character buffers. Returned strings keep their Java identity after that frame ends. The frame admits up to 32 local handles, 16 character borrows, a 128-byte register save area and a 64 KiB accounting budget for string data. Borrowed buffers are opaque and must be released with the matching object and API. A literal is limited to 4 KiB. The interpreter charges the guest instruction count plus a unit per 32 bytes of tracked string work.
+
+An unsupported instruction, call-table entry or broken reference lifetime prevents binding. Runtime argument and range failures return `invalid_jni_call` and include `error.operation` for the offending DEX method, without any string contents. An Application failure retains the original `error.startup` envelope. The verifier copies the operation to `firstUnsupportedOperation`. The bridge does not implement JNI exceptions, global references, arbitrary object methods, mutation of borrowed buffers or external Android libraries.
 
 ### Optional native library report
 

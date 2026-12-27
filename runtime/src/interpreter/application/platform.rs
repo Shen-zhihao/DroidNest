@@ -46,7 +46,7 @@ pub(super) fn invoke(
                         b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+')
                     }) =>
             {
-                Some(value.clone())
+                Some(value.to_string())
             }
             _ => None,
         };
@@ -201,7 +201,7 @@ pub(super) fn invoke(
             ) if dynamic
                 && params == [STRING, "[Ljava/lang/Class;"]
                 && target == "Ljava/util/concurrent/ScheduledThreadPoolExecutor;"
-                && method == "setRemoveOnCancelPolicy"
+                && method.as_ref() == "setRemoveOnCancelPolicy"
                 && class_name == "[Ljava/lang/Class;"
                 && state.objects[*id].items == [RegisterValue::Class("Z".to_string())] =>
             {
@@ -272,7 +272,7 @@ pub(super) fn invoke(
         (LOCALE, "forLanguageTag", LOCALE, [RegisterValue::String(tag)])
             if is_static && params == [STRING] =>
         {
-            return Some(Ok(Some(RegisterValue::Locale(tag.clone()))));
+            return Some(Ok(Some(RegisterValue::Locale(tag.to_string()))));
         }
         (LOCALE, "getLanguage", STRING, [RegisterValue::Locale(tag)])
             if dynamic && params.is_empty() =>
@@ -286,9 +286,9 @@ pub(super) fn invoke(
                 && language.bytes().all(|b| b.is_ascii_alphabetic())
                 && language != "und";
             return Some(Ok(Some(RegisterValue::String(if valid {
-                language
+                language.into()
             } else {
-                String::new()
+                "".into()
             }))));
         }
         (LOCALE, "toLanguageTag", STRING, [RegisterValue::Locale(tag)])
@@ -297,7 +297,7 @@ pub(super) fn invoke(
             return Some(Ok(Some(RegisterValue::String(if tag.is_empty() {
                 "und".into()
             } else {
-                tag.clone()
+                tag.as_str().into()
             }))));
         }
         (CONFIG, "<init>", "V", [Instance { id, class_name }])

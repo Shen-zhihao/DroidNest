@@ -727,7 +727,7 @@ fn read_string(data: &[u8], offset: u32) -> Result<String, DexError> {
     Ok(text)
 }
 
-fn decode_modified_utf8(bytes: &[u8]) -> Result<String, DexError> {
+pub(crate) fn decode_modified_utf8(bytes: &[u8]) -> Result<String, DexError> {
     let mut units = Vec::new();
     let mut index = 0;
     while index < bytes.len() {

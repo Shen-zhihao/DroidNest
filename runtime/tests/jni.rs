@@ -193,6 +193,54 @@ fn run(
                 2,
                 &[0x001a, 13, 0x1071, 12, 0, 0x000a, 0x000f],
             ),
+            method(0, "nothing", &[], 6, 9, 1, &[0x0012, 0x0011]),
+            method(
+                0,
+                "nullAsInt",
+                &[9, 9],
+                9,
+                9,
+                3,
+                &[
+                    0x0071, 14, 0, 0x000c, 0x0107, 0x2071, 5, 0x21, 0x000a, 0x000f,
+                ],
+            ),
+            method(
+                0,
+                "viaHelper",
+                &[9, 9],
+                9,
+                9,
+                3,
+                &[0x0071, 14, 0, 0x000c, 0x2071, 17, 0x20, 0x000a, 0x000f],
+            ),
+            method(
+                0,
+                "helperInt",
+                &[9, 9],
+                9,
+                9,
+                2,
+                &[0x2071, 5, 0x10, 0x000a, 0x000f],
+            ),
+            method(
+                0,
+                "viaReturn",
+                &[9, 9],
+                9,
+                9,
+                3,
+                &[0x0071, 19, 0, 0x000a, 0x2071, 5, 0x20, 0x000a, 0x000f],
+            ),
+            method(
+                0,
+                "badReturn",
+                &[],
+                9,
+                9,
+                1,
+                &[0x0071, 14, 0, 0x000c, 0x000f],
+            ),
         ],
     );
     let defs = u32::from_le_bytes(bytes[100..104].try_into().unwrap()) as usize;
@@ -443,4 +491,151 @@ fn private_native_static_is_not_inherited() {
     let events = run(&so, 0x10a, true, false, 7, false);
     assert_eq!(events[1]["error"]["code"], "unsupported_method");
     assert_eq!(events.len(), 3);
+}
+
+fn string_session(input: &[u16], slot: u32) -> Vec<Value> {
+    let dir = TempDir::new();
+    let path = dir.join("length.apk");
+    let xml = build_axml(
+        &[
+            manifest_element("example", None, None),
+            Element::at_depth("application", vec![], 1),
+            Element::at_depth(
+                "activity",
+                vec![Attr::android_string("name", support::ATTR_NAME, ".Main")],
+                2,
+            ),
+        ],
+        true,
+    );
+    let method = |owner, name, params, result, flags, registers, body| Method {
+        owner,
+        name,
+        params,
+        result,
+        flags,
+        registers,
+        body,
+    };
+    let mut main = input.to_vec();
+    main.extend([
+        0x1071, 5, 0, 0x000a, 0x1071, 1, 0, 0x000c, 0x1071, 2, 0, 0x000c, 0x206e, 3, 2, 0xe,
+    ]);
+    let code = dex(
+        &[
+            "Lexample/Main;",
+            "Ljava/lang/System;",
+            "Ljava/lang/Integer;",
+            "Lcom/droidnest/runtime/ViewFactory;",
+            "Landroid/app/Activity;",
+            "Landroid/os/Bundle;",
+            "Ljava/lang/String;",
+            "Landroid/view/View;",
+            "V",
+            "I",
+        ],
+        &["arithmetic", "sample", ""],
+        &[
+            method(1, "loadLibrary", &[6], 8, 9, 0, &[]),
+            method(2, "toString", &[9], 6, 9, 0, &[]),
+            method(3, "text", &[6], 7, 9, 0, &[]),
+            method(4, "setContentView", &[7], 8, 1, 0, &[]),
+            method(
+                0,
+                "<clinit>",
+                &[],
+                8,
+                8,
+                1,
+                &[0x001a, 10, 0x1071, 0, 0, 0xe],
+            ),
+            method(0, "calc", &[6], 9, 0x109, 0, &[]),
+            method(0, "onCreate", &[5], 8, 1, 4, &main),
+        ],
+    );
+    let mut so = library(0xf9400008);
+    for offset in [64 + 56 + 32, 64 + 56 + 40, 896 + 3 * 64 + 32, 680] {
+        u64_at(&mut so, offset, 16);
+    }
+    // mov x1,x2 ; ldr x2,[x8,#slot * 8] ; br x2
+    for (i, word) in [0xaa0203e1, 0xf9400102 | (slot << 10), 0xd61f0040]
+        .into_iter()
+        .enumerate()
+    {
+        so[820 + i * 4..824 + i * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    write_zip(
+        &path,
+        &[
+            ("AndroidManifest.xml", &xml),
+            ("classes.dex", &code),
+            ("lib/arm64-v8a/libarithmetic.so", &so),
+        ],
+        true,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_droidnest-runtime"))
+        .arg("session")
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"command\":\"start_activity\"}\n{\"command\":\"shutdown\"}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn jni_table_is_typed_and_rejects_a_null_string_without_emitting_an_activity() {
+    let valid = string_session(&[0x001a, 11], 164);
+    assert_eq!(valid[2]["view"]["text"], "6", "{valid:?}");
+    assert_eq!(valid[2]["interpretedJniCalls"], 1);
+    for value in [0x0012, 0x1012] {
+        let error = string_session(&[value], 164);
+        assert_eq!(error.len(), 3);
+        assert_eq!(error[1]["error"]["code"], "invalid_jni_call");
+        assert_eq!(error[1]["error"]["operation"], "Lexample/Main;->calc");
+        assert_eq!(error[2]["event"], "stopped");
+    }
+    blocked(&string_session(&[0x001a, 11], 4));
+    blocked(&string_session(&[0x001a, 11], 25));
+}
+
+#[test]
+fn typed_zero_and_null_cannot_swap_roles_after_a_method_return_and_move() {
+    let invalid = run(&library(0x0b030040), 0x109, false, false, 15, false);
+    assert_eq!(
+        invalid[1]["error"]["code"], "invalid_jni_call",
+        "{invalid:?}"
+    );
+    let zero = string_session(&[0x001a, 12], 164);
+    assert_eq!(zero[2]["view"]["text"], "0");
+    let invalid = string_session(&[0x001a, 12, 0x1071, 5, 0, 0x010a, 0x1001], 164);
+    assert_eq!(invalid[1]["error"]["code"], "invalid_jni_call");
+    assert_eq!(invalid[2]["event"], "stopped");
+}
+
+#[test]
+fn a_null_object_cannot_become_an_integer_through_a_dex_helper() {
+    let events = run(&library(0x0b030040), 0x109, false, false, 16, false);
+    assert_eq!(events[1]["error"]["code"], "invalid_operand", "{events:?}");
+    assert_eq!(events[2]["event"], "stopped");
+}
+
+#[test]
+fn object_null_cannot_be_returned_as_an_int_before_a_jni_call() {
+    let events = run(&library(0x0b030040), 0x109, true, false, 18, false);
+    assert_eq!(events[1]["error"]["code"], "invalid_operand");
+    assert_eq!(events[1]["error"]["operation"], "Lexample/Main;->badReturn");
+    assert_eq!(events[2]["event"], "stopped");
 }

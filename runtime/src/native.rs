@@ -1,6 +1,7 @@
-// Opt-in compatibility diagnostics. No guest library is extracted, mapped or run.
+// Guest code is validated and interpreted as data, never mapped as host code.
 mod arithmetic;
 mod leaf;
+mod strings;
 pub(crate) use leaf::Bindings;
 mod metadata;
 
@@ -9,6 +10,44 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
 use zip::ZipArchive;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Argument<'a> {
+    Null,
+    Int(i32),
+    Text(&'a std::sync::Arc<str>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReturnValue {
+    Int(i32),
+    Text(std::sync::Arc<str>),
+    Null,
+}
+
+pub(crate) enum Function {
+    Integer(arithmetic::Leaf),
+    Strings(strings::StringMethod),
+}
+
+impl Function {
+    pub fn call(&self, arguments: &[Argument<'_>]) -> Option<(ReturnValue, u32)> {
+        match self {
+            Self::Integer(leaf) => {
+                let mut input = [0; 6];
+                for (slot, arg) in input.get_mut(..arguments.len())?.iter_mut().zip(arguments) {
+                    let Argument::Int(n) = arg else { return None };
+                    *slot = *n;
+                }
+                Some((
+                    ReturnValue::Int(leaf.call(&input[..arguments.len()])?),
+                    leaf.cost(),
+                ))
+            }
+            Self::Strings(method) => method.call(arguments),
+        }
+    }
+}
 
 const LIBRARY_LIMIT: u64 = 32 * 1024 * 1024;
 const TOTAL_LIMIT: u64 = 64 * 1024 * 1024;
