@@ -1,6 +1,7 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
+import org.robolectric.android.controller.ActivityController;
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.FileDescriptor;
@@ -24,14 +25,16 @@ public final class SessionMain extends AndroidSession {
     }
 
     @Override
-    protected void onActivity(Activity activity) throws Exception {
-        var frames = new FramePump(activity);
+    protected void onActivity(FramePump pump) throws Exception {
         var output = new DataOutputStream(new FileOutputStream(FileDescriptor.out));
         var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         int sequence = 0;
         int elapsed = 1800;
         while (true) {
-            byte[] png = frames.frame(elapsed);
+            byte[] png = pump.frame(elapsed);
+            if (sequence == 0 && !pump.hasLoginControls()) {
+                throw new IllegalStateException("expected interactive login page");
+            }
             output.writeInt(++sequence);
             output.writeInt(GuestBridge.calls());
             output.writeInt(png.length);
@@ -41,10 +44,10 @@ public final class SessionMain extends AndroidSession {
             if (line == null || line.equals("stop")) return;
             String[] command = line.split(" ");
             if (command.length == 3 && command[0].equals("tap")) {
-                frames.tap(Integer.parseInt(command[1]), Integer.parseInt(command[2]));
+                pump.tap(Integer.parseInt(command[1]), Integer.parseInt(command[2]));
                 elapsed = 400;
             } else if (command.length == 2 && command[0].equals("key")) {
-                frames.key(command[1]);
+                pump.key(command[1]);
                 elapsed = 220;
             } else {
                 throw new IllegalArgumentException("invalid frame request");

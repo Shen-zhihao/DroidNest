@@ -1,6 +1,7 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
+import org.robolectric.android.controller.ActivityController;
 
 import android.graphics.Color;
 import java.nio.file.Path;
@@ -19,8 +20,7 @@ public final class FramePumpTest extends AndroidSession {
     }
 
     @Override
-    protected void onActivity(Activity activity) throws Exception {
-        FramePump pump = new FramePump(activity);
+    protected void onActivity(FramePump pump) throws Exception {
         byte[] initial = pump.frame(3000);
         if (Color.blue(pump.pixel(90, 535)) - Color.red(pump.pixel(90, 535)) < 120) {
             throw new AssertionError("login control missing");
@@ -49,7 +49,14 @@ public final class FramePumpTest extends AndroidSession {
         pump.key("escape");
         pump.frame(450);
         if (hasInk(pump, 275, 125, 345, 160)) throw new AssertionError("popup did not close");
-        System.out.println("frames: login, validation, typing, language menu, back verified");
+        pump.tap(344, 40);
+        pump.frame(450);
+        pump.tap(300, 142);
+        pump.frame(650);
+        if (!hasInk(pump, 76, 200, 121, 230) || !hasInk(pump, 39, 310, 80, 340)) {
+            throw new AssertionError("language change lost the new Activity or form state");
+        }
+        System.out.println("frames: login, validation, typing, menu, back and English recreation verified");
     }
 
     private static boolean hasInk(FramePump pump, int x, int y, int xmax, int ymax) {

@@ -5,6 +5,21 @@ import Testing
 
 struct RuntimeExecutableLocatorTests {
   @Test
+  func packagedAppCannotSubstituteAnExternalHelper() throws {
+    let directory = try TemporaryDirectory()
+    let other = try directory.writeExecutable("other", script: "#!/bin/sh\nexit 0\n")
+    let bundle = directory.url.appendingPathComponent("DroidNest.app")
+    let locator = RuntimeExecutableLocator(
+      environment: ["DROIDNEST_RUNTIME_PATH": other.path],
+      executableURL: bundle.appendingPathComponent("Contents/MacOS/DroidNest"),
+      bundleURL: bundle, currentDirectoryURL: directory.url)
+    #expect(locator.locate() == nil)
+    let helper = try directory.writeExecutable(
+      "DroidNest.app/Contents/Helpers/droidnest-runtime", script: "#!/bin/sh\nexit 0\n")
+    #expect(locator.locate() == helper)
+  }
+
+  @Test
   func usesEnvironmentOverrideWhenExecutable() throws {
     let directory = try TemporaryDirectory()
     let runtimeURL = try directory.writeExecutable(

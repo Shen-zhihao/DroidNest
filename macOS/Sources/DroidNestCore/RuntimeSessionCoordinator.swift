@@ -5,7 +5,8 @@ public final class RuntimeSessionCoordinator {
   private let locator: RuntimeExecutableLocator
   private let storageRootURL: URL
   private var sessions: [UUID: RustRuntimeSession] = [:]
-  private var pending: [UUID: UUID] = [:]
+  private var pending: [UUID: FileHandle] = [:]
+  private var frameSessions: [UUID: FrameSession] = [:]
   private var infos: [UUID: RustRuntimeSessionInfo] = [:]
 
   public init(
@@ -46,11 +47,6 @@ public final class RuntimeSessionCoordinator {
 
   public func startInBackground(for artifact: ApkArtifact) async throws -> RustRuntimeSessionInfo {
     stop(for: artifact.id)
-    let token = UUID()
-    pending[artifact.id] = token
-    defer {
-      if pending[artifact.id] == token { pending.removeValue(forKey: artifact.id) }
-    }
     let storage = storageRootURL.appendingPathComponent(
       Self.storageDirectoryName(for: artifact), isDirectory: true)
     // Foundation delivers task exit on the run loop that launched it.
@@ -58,24 +54,39 @@ public final class RuntimeSessionCoordinator {
     let channel = RustRuntimeSession(locator: locator)
     try channel.startProcess(
       apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage)
+    guard let input = channel.pendingInput, let process = channel.process else {
+      throw RustRuntimeSessionError.runtimeFailed
+    }
+    pending[artifact.id] = input
+    defer {
+      if pending[artifact.id] === input { pending.removeValue(forKey: artifact.id) }
+    }
     let (session, info) = try await Self.prepare(channel)
-    guard pending[artifact.id] == token, !Task.isCancelled else {
+    guard pending[artifact.id] === input, !Task.isCancelled else {
       session.stop()
       throw CancellationError()
     }
-    sessions[artifact.id] = session
+    if case .frame = info.rootView {
+      frameSessions[artifact.id] = FrameSession(channel: session, process: process)
+    } else {
+      sessions[artifact.id] = session
+    }
     infos[artifact.id] = info
     return info
   }
 
   public func stop(for artifactID: ApkArtifact.ID) {
-    pending.removeValue(forKey: artifactID)
+    try? pending.removeValue(forKey: artifactID)?.close()
+    frameSessions.removeValue(forKey: artifactID)?.finish()
     sessions.removeValue(forKey: artifactID)?.stop()
     infos.removeValue(forKey: artifactID)
   }
 
   public func stopAll() {
+    for input in pending.values { try? input.close() }
     pending.removeAll()
+    for session in frameSessions.values { session.finish() }
+    frameSessions.removeAll()
     for session in sessions.values {
       session.stop()
     }
@@ -84,7 +95,7 @@ public final class RuntimeSessionCoordinator {
   }
 
   public func isRunning(for artifactID: ApkArtifact.ID) -> Bool {
-    sessions[artifactID]?.isRunning == true
+    sessions[artifactID]?.isRunning == true || frameSessions[artifactID]?.process.isRunning == true
   }
 
   public func info(for artifactID: ApkArtifact.ID) -> RustRuntimeSessionInfo? {
@@ -104,6 +115,26 @@ public final class RuntimeSessionCoordinator {
     guard let updated = try session.sendInput(input) else { return nil }
     infos[artifactID]?.rootView = updated
     return updated
+  }
+
+  public func enqueueFrameInput(
+    _ input: RuntimeInputEvent, to id: UUID,
+    completion: @escaping @MainActor @Sendable (Result<RuntimeViewNode?, Error>) -> Void
+  ) {
+    guard let session = frameSessions[id] else {
+      completion(.failure(RustRuntimeSessionError.runtimeFailed))
+      return
+    }
+    session.enqueue(input) { [weak self, weak session] result in
+      guard let self, let session, self.frameSessions[id] === session else { return }
+      switch result {
+      case .failure:
+        self.stop(for: id)
+      case .success(let view):
+        if let view { self.infos[id]?.rootView = view }
+      }
+      completion(result)
+    }
   }
 
   public func writeClipboard(_ text: String, to artifactID: ApkArtifact.ID) throws {

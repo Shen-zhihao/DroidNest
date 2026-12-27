@@ -192,6 +192,26 @@ struct AppImportTests {
   }
 
   @Test
+  func unlaunchedUpdatesDoNotReplaceInstalledCopies() async throws {
+    let test = try Fixture()
+    defer { test.coordinator.stopAll() }
+    let first = try test.directory.writeFile("first.apk", contents: Data([1]))
+    let second = try test.directory.writeFile("second.apk", contents: Data([2]))
+    test.open(first)
+    try await test.waitForImports()
+    let installed = try #require(test.model.selectedArtifact)
+    let update = try test.directory.writeFile("blocked.apk", contents: Data([3]))
+    test.model.importPackages(from: .success([update]))
+    try await test.waitForImports()
+    #expect(test.model.artifacts == [installed])
+    test.model.importPackages(from: .success([second, update]), launchFirst: true)
+    try await test.waitForImports()
+    #expect(test.model.artifacts.contains(installed))
+    #expect(test.coordinator.isRunning(for: installed.id))
+    #expect(FileManager.default.fileExists(atPath: installed.sourcePath))
+  }
+
+  @Test
   func unsupportedUpdateKeepsRunningVersionAndOtherImports() async throws {
     let test = try Fixture()
     defer { test.coordinator.stopAll() }

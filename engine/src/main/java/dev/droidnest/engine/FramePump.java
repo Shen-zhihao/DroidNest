@@ -1,6 +1,7 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
+import org.robolectric.android.controller.ActivityController;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.SystemClock;
@@ -19,14 +20,14 @@ import java.io.ByteArrayOutputStream;
 import java.util.concurrent.TimeUnit;
 
 final class FramePump {
-    private final Activity activity;
-    private final View root;
+    private ActivityController<? extends Activity> controller;
+    private View root;
     private final Bitmap bitmap;
     private final Canvas canvas;
 
-    FramePump(Activity activity) {
-        this.activity = activity;
-        root = activity.getWindow().getDecorView();
+    FramePump(ActivityController<? extends Activity> controller) {
+        this.controller = controller;
+        root = controller.get().getWindow().getDecorView();
         int width = root.getWidth();
         int height = root.getHeight();
         if (width <= 0 || height <= 0 || width > 1600 || height > 2400) {
@@ -36,9 +37,23 @@ final class FramePump {
         canvas = new Canvas(bitmap);
     }
 
+    void close() {
+        if (!controller.get().isDestroyed()) controller.pause().stop().destroy();
+    }
+
     byte[] frame(int elapsed) {
         for (int remaining = elapsed; remaining > 0; remaining -= 100) {
             ShadowLooper.idleMainLooper(Math.min(100, remaining), TimeUnit.MILLISECONDS);
+            WindowActivity shadow = org.robolectric.shadow.api.Shadow.extract(controller.get());
+            if (shadow.recreateRequested()) {
+                Activity current = controller.get();
+                var saved = new android.os.Bundle();
+                controller.pause().stop().saveInstanceState(saved).destroy();
+                controller = org.robolectric.Robolectric.buildActivity(current.getClass(), current.getIntent());
+                controller.setup(saved);
+                root = controller.get().getWindow().getDecorView();
+                ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+            }
             for (View window : windows()) {
                 int[] origin = new int[2];
                 window.getLocationOnScreen(origin);
@@ -68,6 +83,19 @@ final class FramePump {
     private View target() {
         var windows = windows();
         return windows.isEmpty() ? root : windows.getLast();
+    }
+
+    // Only the pinned phone build uses this worker. Its cold login page has
+    // a wide blue action below the fields. Neither a logo nor a blank bitmap
+    // is sufficient evidence to publish the first frame.
+    boolean hasLoginControls() {
+        int count = 0;
+        for (int x = 40; x < 360; x += 4) {
+            int pixel = bitmap.getPixel(x, 535);
+            if (android.graphics.Color.blue(pixel) - android.graphics.Color.red(pixel) > 120) count++;
+        }
+        int paper = bitmap.getPixel(15, 110);
+        return count > 60 && android.graphics.Color.red(paper) > 200;
     }
 
     int pixel(int x, int y) {
@@ -112,7 +140,7 @@ final class FramePump {
             int[] origin = new int[2];
             window.getLocationOnScreen(origin);
             event.offsetLocation(-origin[0], -origin[1]);
-            if (window == root) activity.dispatchTouchEvent(event);
+            if (window == root) controller.get().dispatchTouchEvent(event);
             else window.dispatchTouchEvent(event);
         } finally {
             event.recycle();

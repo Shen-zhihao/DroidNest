@@ -133,7 +133,28 @@ final class AppModel: ObservableObject {
     runtimeActivityInfos[artifactID]
   }
 
+  func closeActivity(_ id: UUID) {
+    guard let artifact = artifacts.first(where: { $0.id == id }) else { return }
+    stopRuntime(for: artifact)
+  }
+
   func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) {
+    if case .frame = runtimeViews[artifactID] {
+      guard input.kind == "tap" || input.kind == "keyDown" else { return }
+      sessionCoordinator.enqueueFrameInput(input, to: artifactID) { [weak self] result in
+        guard let self else { return }
+        switch result {
+        case .success(let view):
+          if let view { self.runtimeViews[artifactID] = view }
+        case .failure(let error):
+          self.runtimeActivityInfos.removeValue(forKey: artifactID)
+          self.runtimeViews[artifactID] = .diagnostic(
+            title: "应用交互已停止", detail: "无法完成这次操作，请重新启动应用。", firstUnsupportedOperation: nil)
+          self.notice = error.localizedDescription
+        }
+      }
+      return
+    }
     do {
       if let updated = try sessionCoordinator.sendInput(input, to: artifactID) {
         runtimeViews[artifactID] = updated
@@ -204,6 +225,25 @@ final class AppModel: ObservableObject {
     let package = first.packageInfo.packageName
     var incoming = outcome.artifacts
     var merged = artifactStore.merge(incoming, into: artifacts)
+    // Only the first requested app may execute. Keep any other installed
+    // version until the user opens its replacement as the launch target.
+    let unverified = Set(
+      artifacts.compactMap { old -> String? in
+        let name = old.packageInfo.packageName
+        guard !(outcome.launchFirst && name == package),
+          merged.artifacts.contains(where: { $0.packageInfo.packageName == name && $0.id != old.id }
+          )
+        else { return nil }
+        return name
+      })
+    if !unverified.isEmpty {
+      let skipped = incoming.filter { unverified.contains($0.packageInfo.packageName) }
+      discardCopies(skipped.map(\.sourcePath))
+      incoming.removeAll { unverified.contains($0.packageInfo.packageName) }
+      importFailures.append("已保留原版本。请单独打开新版 APK 以验证更新。")
+      guard !incoming.isEmpty else { return }
+      merged = artifactStore.merge(incoming, into: artifacts)
+    }
     var target = merged.artifacts.first { $0.packageInfo.packageName == package }
     var prepared: RustRuntimeSessionInfo?
 
@@ -222,7 +262,7 @@ final class AppModel: ObservableObject {
           importFailures.append("应用列表已变化，请重新打开安装包。")
           return
         }
-        if case .diagnostic = info.rootView {
+        if !info.rootView.hasVisibleContent {
           throw RustRuntimeSessionError.rejected(code: "view_missing")
         }
         prepared = info

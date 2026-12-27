@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import unittest
 
@@ -11,6 +12,26 @@ import unittest
 @unittest.skipUnless(os.environ.get("DROIDNEST_ENGINE_RUNTIME") and os.environ.get("DROIDNEST_AIRHAND_APK"),
                      "requires an engine build and the original Airhand 1.0.3")
 class EngineAcceptance(unittest.TestCase):
+    def test_ready_owns_the_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "open.apk"
+            shutil.copyfile(os.environ["DROIDNEST_AIRHAND_APK"], source)
+            with subprocess.Popen(
+                [os.environ["DROIDNEST_ENGINE_RUNTIME"], "session", str(source)], env={"TMPDIR": temp},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            ) as child:
+                try:
+                    self.assertEqual(json.loads(child.stdout.readline())["event"], "ready")
+                    source.unlink()
+                    stdout, _ = child.communicate('{"command":"start_activity"}\n{"command":"shutdown"}\n',
+                                                  timeout=110)
+                    self.assertEqual(child.returncode, 0)
+                    self.assertEqual(json.loads(stdout.splitlines()[1])["view"]["type"], "frame")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
     def test_login_validation_and_keyboard(self):
         inputs = [
             {"kind": "tap", "x": 200, "y": 535},

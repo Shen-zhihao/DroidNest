@@ -1,7 +1,7 @@
 //! Local development backend. Only the verified input copy reaches a guest VM.
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ pub struct Worker {
     child: Child,
     frames: Receiver<io::Result<Packet>>,
     calls: u32,
-    _directory: TempDir,
 }
 
 pub struct Packet {
@@ -108,11 +107,18 @@ fn input_line(input: &RuntimeInputEvent) -> Option<String> {
     }
 }
 
-impl Worker {
-    pub fn start(path: &Path, activity: &LoadedActivity) -> io::Result<Option<(Self, Packet)>> {
+pub struct Snapshot {
+    _directory: TempDir,
+    pub archive: PathBuf,
+    resources: PathBuf,
+}
+
+impl Snapshot {
+    pub fn capture(path: &Path) -> io::Result<Option<Self>> {
         if !cfg!(target_os = "macos")
-            || activity.application_class != "app.airhand.android.AirhandApp"
-            || activity.class_name != "app.airhand.android.ui.MainActivity"
+            || !path
+                .metadata()
+                .is_ok_and(|item| item.is_file() && item.len() == 23_956_543)
         {
             return Ok(None);
         }
@@ -137,13 +143,41 @@ impl Worker {
             .tempdir()?;
         let root = directory.path().canonicalize()?;
         let archive = root.join("input.apk");
-        let work = root.join("work");
-        fs::create_dir(&work)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        }
         fs::write(&archive, bytes)?;
         let mut permissions = archive.metadata()?.permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&archive, permissions)?;
-        let java_home = resources.join("Java");
+        Ok(Some(Self {
+            _directory: directory,
+            archive,
+            resources,
+        }))
+    }
+}
+
+impl Worker {
+    pub fn start(
+        snapshot: Option<&Snapshot>,
+        activity: &LoadedActivity,
+    ) -> io::Result<Option<(Self, Packet)>> {
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
+        if activity.application_class != "app.airhand.android.AirhandApp"
+            || activity.class_name != "app.airhand.android.ui.MainActivity"
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let archive = &snapshot.archive;
+        let work = archive.with_file_name("work");
+        fs::create_dir(&work)?;
+        let engine = snapshot.resources.join("AndroidEngine");
+        let java_home = snapshot.resources.join("Java");
         let java = java_home.join("bin/java");
         let profile = engine.join("worker.sb");
         let builder = |class: &str| -> io::Result<Command> {
@@ -158,7 +192,7 @@ impl Worker {
             for (key, val) in [
                 ("JAVA", &java),
                 ("JDK", &java_home),
-                ("INPUT", &archive),
+                ("INPUT", archive),
                 ("WORK", &work),
                 ("ENGINE", &engine),
             ] {
@@ -188,7 +222,7 @@ impl Worker {
                 .arg("-cp")
                 .arg(cp)
                 .arg(format!("dev.droidnest.engine.{class}"))
-                .arg(&archive);
+                .arg(archive);
             Ok(command)
         };
         let mut convert = builder("ApkClasses")?
@@ -221,10 +255,19 @@ impl Worker {
             child,
             frames,
             calls: 0,
-            _directory: directory,
         };
         let initial = worker.next(STARTUP)?;
         Ok(Some((worker, initial)))
+    }
+
+    pub fn shutdown(mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_some() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut input = self.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        input.write_all(b"stop\n")?;
+        drop(input);
+        wait(&mut self.child, Duration::from_secs(3))
     }
 
     fn next(&mut self, timeout: Duration) -> io::Result<Packet> {
@@ -251,8 +294,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.child.stdin.take();
-        if wait(&mut self.child, Duration::from_secs(2)).is_err() {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -262,6 +304,24 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn abnormal_worker_exit_must_not_complete_the_lifecycle() {
+        for script in ["exit 1", "read command; exit 9"] {
+            let child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let worker = Worker {
+                child,
+                frames: mpsc::channel().1,
+                calls: 1,
+            };
+            assert!(worker.shutdown().is_err());
+        }
+    }
 
     #[test]
     fn malformed_frame_headers_and_partial_payloads_fail() {

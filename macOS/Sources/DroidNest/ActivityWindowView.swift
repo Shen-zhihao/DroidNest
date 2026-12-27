@@ -27,9 +27,15 @@ struct ActivityWindowView: View {
         model.sendInput(input, to: artifactID)
       }
     }
+    .navigationTitle(
+      model.artifacts.first(where: { $0.id == artifactID })?.displayName ?? "Android Activity"
+    )
+    .onDisappear { model.closeActivity(artifactID) }
     .toolbar {
       ToolbarItem(placement: .principal) {
-        if let activity = model.runtimeActivityInfo(for: artifactID) {
+        if case .frame = model.runtimeView(for: artifactID) {
+          Text("离线预览").font(.caption).foregroundStyle(.secondary)
+        } else if let activity = model.runtimeActivityInfo(for: artifactID) {
           Text(activity.className)
             .font(.callout.monospaced())
             .foregroundStyle(.secondary)
@@ -57,7 +63,7 @@ private struct KeyboardEventCapture: NSViewRepresentable {
   }
 }
 
-private final class KeyboardCaptureNSView: NSView {
+final class KeyboardCaptureNSView: NSView {
   var onInput: (RuntimeInputEvent) -> Void
 
   init(onInput: @escaping (RuntimeInputEvent) -> Void) {
@@ -88,14 +94,6 @@ private final class KeyboardCaptureNSView: NSView {
 
   override func keyUp(with event: NSEvent) {
     sendKeyEvent(event, kind: "keyUp")
-  }
-
-  override func performKeyEquivalent(with event: NSEvent) -> Bool {
-    guard event.modifierFlags.contains(.command) else {
-      return super.performKeyEquivalent(with: event)
-    }
-    sendKeyEvent(event, kind: "keyDown")
-    return true
   }
 
   func requestFocus() {

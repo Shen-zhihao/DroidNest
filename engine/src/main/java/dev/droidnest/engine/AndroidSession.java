@@ -1,6 +1,7 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
+import org.robolectric.android.controller.ActivityController;
 import android.app.Application;
 import android.content.ContentProvider;
 import android.content.pm.PackageManager;
@@ -29,7 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.Properties;
 
 @RunWith(AndroidSession.Runner.class)
-@Config(sdk = 35, qualifiers = "zh-rCN-w400dp-h760dp-normal-notlong-port-mdpi")
+@Config(sdk = 35, shadows = WindowActivity.class, qualifiers = "zh-rCN-w400dp-h760dp-normal-notlong-port-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 @LazyApplication(LazyApplication.LazyLoad.ON)
@@ -52,7 +53,7 @@ public class AndroidSession {
         return start(apk, application, launcher, AndroidSession.class);
     }
 
-    protected void onActivity(Activity activity) throws Exception {}
+    protected void onActivity(FramePump pump) throws Exception {}
 
     protected static String start(Path apk, String application, String launcher,
                                   Class<? extends AndroidSession> session) throws Exception {
@@ -107,6 +108,14 @@ public class AndroidSession {
         }
     }
 
+    private void requireTranslatedClass(Class<?> type) throws Exception {
+        var resource = type.getResource("/" + type.getName().replace('.', '/') + ".class");
+        if (resource == null || !(resource.openConnection() instanceof java.net.JarURLConnection jar)
+                || !Files.isSameFile(Path.of(jar.getJarFileURL().toURI()), Path.of("application.jar"))) {
+            throw new LinkageError("class outside converted APK: " + type.getName());
+        }
+    }
+
     @Test
     public void session() throws Exception {
         org.robolectric.shadows.ShadowChoreographer.setPaused(true);
@@ -118,21 +127,30 @@ public class AndroidSession {
             if (!created || !app.getClass().getName().equals(System.getProperty("droidnest.application"))) {
                 throw new IllegalStateException("Application " + app.getClass().getName() + " created=" + created + " providers=" + providers + " JNI=" + GuestBridge.calls());
             }
+            requireTranslatedClass(app.getClass());
+            requireTranslatedClass(Class.forName("app.airhand.android.core.Native", false, app.getClassLoader()));
+            if (providers != 2 || !GuestBridge.loggedInitialization()) {
+                throw new IllegalStateException("Application startup evidence incomplete");
+            }
             String label = app.getString(app.getApplicationInfo().labelRes);
             String status = app.getClass().getName() + " providers=" + providers
                     + " guestCalls=" + GuestBridge.calls() + " logWrites=" + GuestBridge.logWrites()
                     + " label=" + label;
             var launcher = Class.forName(System.getProperty("droidnest.launcher")).asSubclass(Activity.class);
+            requireTranslatedClass(launcher);
             var activity = Robolectric.buildActivity(launcher).setup();
+            FramePump pump = null;
             try {
                 ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
                 if (activity.get().isFinishing() || activity.get().isDestroyed()) {
                     throw new IllegalStateException("launcher finished before display");
                 }
                 System.setProperty("droidnest.startup", status + " activity=" + launcher.getName());
-                onActivity(activity.get());
+                pump = new FramePump(activity);
+                onActivity(pump);
             } finally {
-                activity.pause().stop().destroy();
+                if (pump != null) pump.close();
+                else activity.pause().stop().destroy();
             }
         } finally {
             GuestBridge.close();

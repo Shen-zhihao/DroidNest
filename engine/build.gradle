@@ -59,3 +59,11 @@ tasks.register('assembleEngine', Sync) {
     from configurations.framework
     into layout.buildDirectory.dir('engine')
 }
+
+// Local, developer-built app only. Do not put the test entry points in the app.
+tasks.register('stageEngine', Sync) {
+    from sourceSets.main.output
+    from configurations.runtimeClasspath
+    from configurations.framework
+    into layout.buildDirectory.dir('worker')
+}

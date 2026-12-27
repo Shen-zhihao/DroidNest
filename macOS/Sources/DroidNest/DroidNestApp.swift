@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct DroidNestApp: App {
@@ -16,6 +18,31 @@ struct DroidNestApp: App {
         }
     }
     .windowResizability(.contentSize)
+    .commands {
+      CommandGroup(after: .appSettings) {
+        Button("设为 APK 默认打开方式…") {
+          Task {
+            let app = Bundle.main.bundleURL
+            guard app.pathExtension == "app", let type = UTType(filenameExtension: "apk"),
+              type.tags[.filenameExtension] == ["apk"]
+            else {
+              model.notice = "请先安装 DroidNest，再设置 APK 打开方式。"
+              return
+            }
+            do {
+              try await NSWorkspace.shared.setDefaultApplication(at: app, toOpen: type)
+              let selected = NSWorkspace.shared.urlForApplication(toOpen: type)
+              model.notice =
+                selected?.resolvingSymlinksInPath() == app.resolvingSymlinksInPath()
+                ? "已将 DroidNest 设为 APK 默认打开方式。"
+                : "当前 APK 默认打开方式未更改。"
+            } catch {
+              model.notice = "未更改 APK 默认打开方式。"
+            }
+          }
+        }
+      }
+    }
 
     WindowGroup("Android Activity", for: UUID.self) { $artifactID in
       if let artifactID {
@@ -25,7 +52,7 @@ struct DroidNestApp: App {
         ContentUnavailableView("未选择应用", systemImage: "shippingbox")
       }
     }
-    .defaultSize(width: 420, height: 560)
+    .defaultSize(width: 400, height: 780)
 
     MenuBarExtra("DroidNest", systemImage: "shippingbox.fill") {
       MenuBarContentView(model: model)

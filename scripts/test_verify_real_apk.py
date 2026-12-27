@@ -143,6 +143,10 @@ class VerifyApkTests(unittest.TestCase):
         self.assertEqual(self.verify(dict(view, png="invalid"))[0], 1)
         self.assertEqual(self.verify(dict(view, png=view["png"][:-8]))[0], 1)
         self.assertEqual(self.verify(dict(view, sequence=2))[0], 1)
+        for pixel in [b"\xff" * 4, b"\0" * 4]:
+            blank = (b"\0" + pixel * 400) * 760
+            white = png[:33] + chunk(b"IDAT", zlib.compress(blank)) + chunk(b"IEND", b"")
+            self.assertEqual(self.verify(dict(view, png=base64.b64encode(white).decode()))[0], 1)
 
     def test_redirect_requires_one_consistent_active_class_and_no_errors(self):
         view = {"type": "text", "text": "Ready"}

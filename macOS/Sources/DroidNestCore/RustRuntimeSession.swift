@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 
@@ -379,7 +380,8 @@ public final class RustRuntimeSession {
   public typealias RuntimeResolver = @Sendable () -> URL?
 
   private let resolveRuntime: RuntimeResolver
-  private var process: Process?
+  private(set) var process: Process?
+  var pendingInput: FileHandle? { inputPipe?.fileHandleForWriting }
   private var inputPipe: Pipe?
   private var outputPipe: Pipe?
   private var outputBuffer = Data()
@@ -468,7 +470,7 @@ public final class RustRuntimeSession {
           guard let view = activityEvent.view else {
             throw RustRuntimeSessionError.invalidResponse
           }
-          if case .frame(let sequence, _, _, _) = view, sequence != 1 {
+          if case .frame(let sequence, _, _, _) = view, sequence != 1 || !view.hasVisibleContent {
             throw RustRuntimeSessionError.invalidResponse
           }
           activityView = view
@@ -636,6 +638,12 @@ public final class RustRuntimeSession {
         }
       }
 
+      var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+      let timeout: Int32 = activityView == nil ? 100_000 : 9_000
+      guard poll(&descriptor, 1, timeout) > 0 else {
+        terminateProcess()
+        throw RustRuntimeSessionError.runtimeFailed
+      }
       let chunk = handle.availableData
       guard chunk.isEmpty == false else {
         throw RustRuntimeSessionError.runtimeFailed

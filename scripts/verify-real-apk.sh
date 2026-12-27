@@ -20,6 +20,38 @@ import sys
 import tempfile
 
 
+def visible_pixels(pixels):
+    # Reconstruct PNG filters before comparing visible colors. Transparent
+    # padding or a solid-color bitmap is not a rendered screen.
+    stride = 400 * 4
+    previous = bytearray(stride)
+    first = None
+    varied = False
+    for pos in range(0, len(pixels), stride + 1):
+        kind = pixels[pos]
+        if kind > 4:
+            return False
+        row = bytearray(pixels[pos + 1:pos + 1 + stride])
+        for i in range(stride):
+            a = row[i - 4] if i >= 4 else 0
+            b = previous[i]
+            c = previous[i - 4] if i >= 4 else 0
+            if kind == 4:
+                p = a + b - c
+                predictor = min((a, b, c), key=lambda value: abs(p - value))
+            else:
+                predictor = (0, a, b, (a + b) // 2)[kind]
+            row[i] = (row[i] + predictor) & 255
+            if i % 4 == 3 and row[i]:
+                color = row[i - 3:i + 1]
+                if first is None:
+                    first = color
+                elif color != first:
+                    varied = True
+        previous = row
+    return varied
+
+
 def valid_frame(frame):
     encoded = frame.get("png")
     if (not isinstance(encoded, str) or len(encoded) > 873816
@@ -52,7 +84,8 @@ def valid_frame(frame):
                 pixels = inflater.decompress(compressed, expected + 1)
             except zlib.error:
                 return False
-            return inflater.eof and not inflater.unused_data and len(pixels) == expected
+            return (inflater.eof and not inflater.unused_data and len(pixels) == expected
+                    and visible_pixels(pixels))
         pos = end + 4
     return False
 
@@ -105,12 +138,19 @@ with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
 
     inspection = subprocess.run([binary, "inspect", apk], capture_output=True, text=True, timeout=60)
     inspect = json.loads(inspection.stdout)
-    session = subprocess.run(
+    with subprocess.Popen(
         [binary, "session", apk, "--storage-root", directory / "storage", "--native-report"],
-        input='{"command":"start_activity"}\n{"command":"shutdown"}\n',
-        capture_output=True, text=True, timeout=60,
-    )
-    events = [json.loads(line) for line in session.stdout.splitlines() if line]
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, TMPDIR=str(directory)), text=True, start_new_session=True,
+    ) as session:
+        try:
+            output, _ = session.communicate(
+                '{"command":"start_activity"}\n{"command":"shutdown"}\n', timeout=120)
+        finally:
+            if session.poll() is None:
+                os.killpg(session.pid, signal.SIGKILL)
+                session.wait()
+    events = [json.loads(line) for line in output.splitlines() if line]
     ready = next((e.get("data") for e in events if e.get("event") == "ready"), None)
     data = ready or {}
     launch = data.get("launchActivity") or data.get("activity", {}).get("className")

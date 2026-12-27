@@ -83,11 +83,24 @@ fn main() -> ExitCode {
 }
 
 fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> ExitCode {
+    let snapshot = match engine::Snapshot::capture(&path) {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            return print_session_event(
+                RuntimeSessionEvent::failure(
+                    "engine_snapshot_failed",
+                    "Cannot prepare the APK snapshot",
+                ),
+                1,
+            );
+        }
+    };
+    let source = snapshot.as_ref().map(|s| &s.archive).unwrap_or(&path);
     let SessionApk {
         info,
         activity: loaded_activity,
         mut native_probe,
-    } = match SessionApk::open(&path, report) {
+    } = match SessionApk::open(source, report) {
         Ok(package) => package,
         Err(error) => {
             return print_session_event(
@@ -125,6 +138,9 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
         line.clear();
         match input.read_line(&mut line) {
             Ok(0) => {
+                if !stop_worker(&mut worker) {
+                    return ExitCode::FAILURE;
+                }
                 if launch_failure.is_none() && !emit_activity_states(&mut lifecycle) {
                     return ExitCode::from(2);
                 }
@@ -132,7 +148,9 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
             }
             Ok(_) => match serde_json::from_str::<RuntimeCommand>(line.trim()) {
                 Ok(command) if command.command == "shutdown" => {
-                    drop(worker.take());
+                    if !stop_worker(&mut worker) {
+                        return ExitCode::FAILURE;
+                    }
                     if launch_failure.is_none() && !emit_activity_states(&mut lifecycle) {
                         return ExitCode::from(2);
                     }
@@ -342,7 +360,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                         continue;
                     }
 
-                    match engine::Worker::start(&path, &loaded_activity) {
+                    match engine::Worker::start(snapshot.as_ref(), &loaded_activity) {
                         Ok(Some((running, packet))) => {
                             let states = lifecycle.start().expect("loaded activity");
                             let mut view = RuntimeSessionEvent::view(packet.view);
@@ -415,7 +433,9 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                 }
                 Ok(command) if command.command == "stop_activity" => match lifecycle.stop() {
                     Ok(states) => {
-                        drop(worker.take());
+                        if !stop_worker(&mut worker) {
+                            return ExitCode::FAILURE;
+                        }
                         session = None;
                         if !emit_activity_states_with_states(&lifecycle, &states) {
                             return ExitCode::from(2);
@@ -464,6 +484,24 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
             }
         }
     }
+}
+
+fn stop_worker(worker: &mut Option<engine::Worker>) -> bool {
+    if worker
+        .take()
+        .is_some_and(|running| running.shutdown().is_err())
+    {
+        let _ = print_session_event(
+            RuntimeSessionEvent::failure(
+                "engine_shutdown_failed",
+                "Android worker stopped unexpectedly",
+            ),
+            1,
+        );
+        let _ = print_session_event(RuntimeSessionEvent::stopped(), 1);
+        return false;
+    }
+    true
 }
 
 fn emit_activity_states(lifecycle: &mut ActivityLifecycle) -> bool {

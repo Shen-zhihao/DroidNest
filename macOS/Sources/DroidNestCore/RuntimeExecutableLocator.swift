@@ -24,6 +24,18 @@ public struct RuntimeExecutableLocator: Sendable {
   }
 
   public func locate() -> URL? {
+    if let bundleURL, bundleURL.pathExtension == "app" {
+      let helper = bundleURL.appendingPathComponent("Contents/Helpers")
+        .appendingPathComponent(Self.runtimeExecutableName)
+      guard isExecutableFile(helper),
+        helper.resolvingSymlinksInPath().path
+          == bundleURL.resolvingSymlinksInPath()
+          .appendingPathComponent("Contents/Helpers").appendingPathComponent(
+            Self.runtimeExecutableName
+          ).path
+      else { return nil }
+      return helper
+    }
     if let overridePath = environment[Self.environmentKey], overridePath.isEmpty == false {
       let overrideURL = URL(fileURLWithPath: overridePath)
       return isExecutableFile(overrideURL) ? overrideURL : nil
@@ -59,7 +71,8 @@ public struct RuntimeExecutableLocator: Sendable {
       var directory = root
       for _ in 0..<Self.maximumAncestorDepth {
         for profile in ["release", "debug"] {
-          let candidate = directory
+          let candidate =
+            directory
             .appendingPathComponent("runtime")
             .appendingPathComponent("target")
             .appendingPathComponent(profile)
