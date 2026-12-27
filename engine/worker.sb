@@ -2,6 +2,7 @@
 (deny default)
 (import "system.sb")
 (deny network*)
+(allow network-outbound (literal (string-append (param "WORK") "/dn.sock")))
 (deny process-fork)
 (allow process-exec (literal (param "JAVA")))
 (allow signal (target self))
@@ -18,3 +19,8 @@
     (literal (param "INPUT")))
 (allow file-read* file-write* (literal "/dev/null") (subpath (param "WORK")))
 (allow file-map-executable (subpath (param "WORK")))
+; Only the explicit, per-launch web mode may make outgoing TCP 443 requests.
+(if (equal? (param "ENABLE_WEB") "yes")
+    (begin
+      (allow network-outbound (remote tcp "*:443"))
+      (allow network-outbound (literal "/private/var/run/mDNSResponder"))))

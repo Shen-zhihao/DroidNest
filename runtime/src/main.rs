@@ -14,7 +14,7 @@ use droidnest_runtime::{
 
 const USAGE: &str = "\
 Usage: droidnest-runtime inspect <apk-path>
-       droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
+       droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
        droidnest-runtime --help
        droidnest-runtime --version
 ";
@@ -49,7 +49,10 @@ fn main() -> ExitCode {
             }
         }
         Some("session") => {
-            let (storage_root, report) = match arguments.as_slice() {
+            let web =
+                arguments.len() > 2 && arguments.last().is_some_and(|arg| arg == "--web-session");
+            let arguments = &arguments[..arguments.len() - usize::from(web)];
+            let (storage_root, report) = match arguments {
                 [_, _] => (None, false),
                 [_, _, flag] if flag == "--native-report" => (None, true),
                 [_, _, flag, path] if flag == "--storage-root" => {
@@ -64,13 +67,13 @@ fn main() -> ExitCode {
                     return print_response(
                         RuntimeResponse::failure(
                             "invalid_arguments",
-                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]",
+                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]",
                         ),
                         2,
                     );
                 }
             };
-            run_session(PathBuf::from(&arguments[1]), storage_root, report)
+            run_session(PathBuf::from(&arguments[1]), storage_root, report, web)
         }
         _ => print_response(
             RuntimeResponse::failure(
@@ -82,7 +85,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> ExitCode {
+fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: bool) -> ExitCode {
     let snapshot = match engine::Snapshot::capture(&path) {
         Ok(snapshot) => snapshot,
         Err(_) => {
@@ -95,6 +98,15 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
             );
         }
     };
+    if web && snapshot.is_none() {
+        return print_session_event(
+            RuntimeSessionEvent::failure(
+                "engine_access_denied",
+                "No eligible worker for this input",
+            ),
+            1,
+        );
+    }
     let source = snapshot.as_ref().map(|s| &s.archive).unwrap_or(&path);
     let SessionApk {
         info,
@@ -360,7 +372,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                         continue;
                     }
 
-                    match engine::Worker::start(snapshot.as_ref(), &loaded_activity) {
+                    match engine::Worker::start(snapshot.as_ref(), &loaded_activity, web) {
                         Ok(Some((running, packet))) => {
                             let states = lifecycle.start().expect("loaded activity");
                             let mut view = RuntimeSessionEvent::view(packet.view);

@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
   @Published var selectedArtifactID: ApkArtifact.ID?
   @Published var notice: String?
   @Published private(set) var isImporting = false
+  @Published private(set) var webSessions: Set<UUID> = []
   @Published private(set) var starting: Set<UUID> = []
   @Published private(set) var runtimeViews: [ApkArtifact.ID: RuntimeViewNode] = [:]
   @Published private(set) var runtimeActivityInfos: [ApkArtifact.ID: RuntimeActivityInfo] = [:]
@@ -81,7 +82,15 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func launch(_ artifact: ApkArtifact) async {
+  func changeWebAccess(for id: UUID, enabled: Bool) async {
+    guard case .frame = runtimeViews[id], !starting.contains(id),
+      let artifact = artifacts.first(where: { $0.id == id })
+    else { return }
+    stopRuntime(for: artifact)
+    await launch(artifact, web: enabled)
+  }
+
+  func launch(_ artifact: ApkArtifact, web: Bool = false) async {
     guard starting.insert(artifact.id).inserted else { return }
     defer { starting.remove(artifact.id) }
     if isRuntimeRunning(for: artifact) {
@@ -92,7 +101,8 @@ final class AppModel: ObservableObject {
 
     do {
       notice = "正在启动 \(artifact.displayName)…"
-      let sessionInfo = try await sessionCoordinator.startInBackground(for: artifact)
+      let sessionInfo = try await sessionCoordinator.startInBackground(for: artifact, web: web)
+      if web { webSessions.insert(artifact.id) }
       display(sessionInfo, for: artifact)
     } catch {
       guard artifacts.contains(where: { $0.id == artifact.id }) else { return }
@@ -140,13 +150,17 @@ final class AppModel: ObservableObject {
 
   func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) {
     if case .frame = runtimeViews[artifactID] {
-      guard input.kind == "tap" || input.kind == "keyDown" else { return }
+      guard
+        input.kind == "tap" || input.kind == "keyDown"
+          || (input.kind == "refresh" && webSessions.contains(artifactID))
+      else { return }
       sessionCoordinator.enqueueFrameInput(input, to: artifactID) { [weak self] result in
         guard let self else { return }
         switch result {
         case .success(let view):
           if let view { self.runtimeViews[artifactID] = view }
         case .failure(let error):
+          self.webSessions.remove(artifactID)
           self.runtimeActivityInfos.removeValue(forKey: artifactID)
           self.runtimeViews[artifactID] = .diagnostic(
             title: "应用交互已停止", detail: "无法完成这次操作，请重新启动应用。", firstUnsupportedOperation: nil)
@@ -190,6 +204,7 @@ final class AppModel: ObservableObject {
   }
 
   private func stopRuntime(for artifact: ApkArtifact) {
+    webSessions.remove(artifact.id)
     sessionCoordinator.stop(for: artifact.id)
     runtimeViews.removeValue(forKey: artifact.id)
     runtimeActivityInfos.removeValue(forKey: artifact.id)

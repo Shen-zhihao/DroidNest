@@ -11,13 +11,13 @@ public final class GuestBridge {
 
     private GuestBridge() {}
 
-    static void open(Path apk) {
+    static synchronized void open(Path apk) {
         if (engine != null) throw new IllegalStateException("duplicate session");
         loggedInitialization = false;
         engine = new NativeEngine(apk);
     }
 
-    static void close() throws IOException {
+    static synchronized void close() throws IOException {
         if (engine != null) {
             engine.close();
             engine = null;
@@ -28,11 +28,13 @@ public final class GuestBridge {
         throw new UnsatisfiedLinkError("guest file loading is unsupported");
     }
 
-    public static void loadLibrary(String name) throws IOException {
+    public static synchronized void loadLibrary(String name) throws IOException {
+        if (engine == null) throw new IllegalStateException("closed guest");
         engine.load(name);
     }
 
-    public static Object invoke(String owner, String name, String descriptor, Object[] args) {
+    public static synchronized Object invoke(String owner, String name, String descriptor, Object[] args) {
+        if (engine == null) throw new IllegalStateException("closed guest");
         int before = engine.logWrites();
         Object result = engine.invoke(owner, name, descriptor, args);
         if (engine.logWrites() > before && name.equals("init") && descriptor.equals("(Ljava/lang/String;)V")

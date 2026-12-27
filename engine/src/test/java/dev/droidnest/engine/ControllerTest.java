@@ -2,8 +2,6 @@ package dev.droidnest.engine;
 
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Path;
-import java.security.KeyStore;
-import java.security.KeyStoreException;
 
 // Exercise error paths in the translated class. Never create a connection,
 // issue a login request, or provide any credentials.
@@ -38,11 +36,5 @@ public final class ControllerTest extends AndroidSession {
         type.getMethod("ctlStop", long.class).invoke(null, missing);
         if (GuestBridge.calls() != 4) throw new AssertionError("incorrect native call count");
         System.out.println("controller: invalid config rejected, notConnected, null event and stop");
-        try {
-            KeyStore.getInstance("AndroidKeyStore");
-            System.out.println("credential store: provider found, key operations untested");
-        } catch (KeyStoreException unavailable) {
-            System.out.println("credential store: AndroidKeyStore provider unavailable");
-        }
     }
 }

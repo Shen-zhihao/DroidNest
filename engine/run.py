@@ -9,14 +9,22 @@ import sys
 import tempfile
 
 AIRHAND = '22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c'
-MODES = {'isolation': 'IsolationTest', 'native': 'NativeEngineTest', 'android': 'AndroidSessionTest', 'convert': 'ApkClasses', 'frames': 'FramePumpTest', 'controller': 'ControllerTest'}
+MODES = {
+    'isolation': 'IsolationTest',
+    'native': 'NativeEngineTest',
+    'android': 'AndroidSessionTest',
+    'convert': 'ApkClasses',
+    'frames': 'FramePumpTest',
+    'controller': 'ControllerTest',
+    'net': 'NetworkPolicyTest',
+}
 
 
 def run(engine, mode, source, directory):
     work = directory / 'work'
     work.mkdir(mode=0o700)
     archive = directory / 'input.apk'
-    if mode == 'isolation':
+    if mode in ('isolation', 'net'):
         argument = source
     else:
         with open(source, 'rb') as stream:
@@ -39,6 +47,8 @@ def launch(engine, mode, argument, work, archive):
         ['/usr/libexec/java_home', '-v', '21'], text=True).strip()).resolve()
     java = home / 'bin/java'
     args = ['/usr/bin/sandbox-exec']
+    if mode == 'net' and argument == 'web':
+        args.extend(['-D', 'ENABLE_WEB=yes'])
     for key, value in dict(JAVA=java, JDK=home, INPUT=archive, WORK=work, ENGINE=engine).items():
         args.extend(['-D', f'{key}={value}'])
     args.extend(['-f', str(Path(__file__).with_name('worker.sb')), str(java),

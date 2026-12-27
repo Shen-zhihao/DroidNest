@@ -125,7 +125,7 @@ def interrupted(signum, frame):
 signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGHUP, interrupted)
 root, apk = sys.argv[1:]
-with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
+with tempfile.TemporaryDirectory(prefix="dn-apk-") as tmp:
     directory = pathlib.Path(tmp)
     binary = os.environ.get("DROIDNEST_RUNTIME_PATH")
     if not binary:

@@ -406,7 +406,7 @@ public final class RustRuntimeSession {
     return try completeStartup()
   }
 
-  func startProcess(apkURL: URL, storageRootURL: URL?) throws {
+  func startProcess(apkURL: URL, storageRootURL: URL?, web: Bool = false) throws {
     stop()
 
     guard let runtimeURL = resolveRuntime() else {
@@ -421,6 +421,7 @@ public final class RustRuntimeSession {
     if let storageRootURL {
       arguments.append(contentsOf: ["--storage-root", storageRootURL.path])
     }
+    if web { arguments.append("--web-session") }
     process.arguments = arguments
     process.standardInput = inputPipe
     process.standardOutput = outputPipe
@@ -584,7 +585,7 @@ public final class RustRuntimeSession {
     if case .frame(let previous, _, _, _) = activityView {
       guard let updated = response.view, case .frame(let next, _, _, _) = updated,
         previous < UInt32.max, next == previous + 1,
-        input.targetID == nil, input.kind == "tap" || input.kind == "keyDown"
+        input.targetID == nil, ["tap", "keyDown", "refresh"].contains(input.kind)
       else {
         stop()
         throw RustRuntimeSessionError.invalidResponse

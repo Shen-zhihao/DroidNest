@@ -12,6 +12,17 @@ import unittest
 @unittest.skipUnless(os.environ.get("DROIDNEST_ENGINE_RUNTIME") and os.environ.get("DROIDNEST_AIRHAND_APK"),
                      "requires an engine build and the original Airhand 1.0.3")
 class EngineAcceptance(unittest.TestCase):
+    def test_web_permission_is_not_available_to_other_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            modified = Path(temp) / "modified.apk"
+            shutil.copyfile(os.environ["DROIDNEST_AIRHAND_APK"], modified)
+            with modified.open("ab") as out:
+                out.write(b"X")
+            output = subprocess.run([os.environ["DROIDNEST_ENGINE_RUNTIME"], "session", str(modified),
+                                     "--web-session"], input="", text=True, capture_output=True, timeout=5)
+            self.assertNotEqual(output.returncode, 0)
+            self.assertEqual(json.loads(output.stdout)["error"]["code"], "engine_access_denied")
+
     def test_ready_owns_the_archive(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "open.apk"
@@ -39,6 +50,9 @@ class EngineAcceptance(unittest.TestCase):
             {"kind": "keyDown", "key": "1"},
             {"kind": "tap", "x": 344, "y": 40},
             {"kind": "keyDown", "key": "escape"},
+            {"kind": "tap", "x": 344, "y": 40},
+            {"kind": "tap", "x": 300, "y": 142},
+            {"kind": "refresh"},
         ]
         commands = [{"command": "start_activity"}]
         for i, event in enumerate(inputs):
@@ -71,7 +85,8 @@ class EngineAcceptance(unittest.TestCase):
             if sequence > 1:
                 self.assertEqual(event["requestId"], str(sequence - 2))
                 self.assertEqual(event["ack"], {"kind": inputs[sequence - 2]["kind"], "handled": True})
-                self.assertNotEqual(png, pictures[-1])
+                if event["ack"]["kind"] != "refresh":
+                    self.assertTrue(png != pictures[-1], f"unchanged frame {sequence} for {inputs[sequence-2]}")
             pictures.append(png)
 
 

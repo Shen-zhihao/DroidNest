@@ -1,4 +1,6 @@
 //! Local development backend. Only the verified input copy reaches a guest VM.
+#[cfg(unix)]
+mod keys;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,6 +19,8 @@ const STARTUP: Duration = Duration::from_secs(45);
 
 pub struct Worker {
     child: Child,
+    #[cfg(unix)]
+    broker: Option<keys::Broker>,
     frames: Receiver<io::Result<Packet>>,
     calls: u32,
 }
@@ -92,6 +96,7 @@ fn input_line(input: &RuntimeInputEvent) -> Option<String> {
         "tap" if matches!(input.x, Some(0..400)) && matches!(input.y, Some(0..760)) => {
             Some(format!("tap {} {}", input.x?, input.y?))
         }
+        "refresh" => Some("refresh".into()),
         "keyDown" => {
             let key = match input.key.as_deref()? {
                 "\r" | "enter" => "enter",
@@ -138,9 +143,7 @@ impl Snapshot {
         if format!("{:x}", Sha256::digest(&bytes)) != APPROVED {
             return Ok(None);
         }
-        let directory = tempfile::Builder::new()
-            .prefix("droidnest-engine-")
-            .tempdir()?;
+        let directory = tempfile::Builder::new().prefix("dn-").tempdir()?;
         let root = directory.path().canonicalize()?;
         let archive = root.join("input.apk");
         #[cfg(unix)]
@@ -164,6 +167,7 @@ impl Worker {
     pub fn start(
         snapshot: Option<&Snapshot>,
         activity: &LoadedActivity,
+        web: bool,
     ) -> io::Result<Option<(Self, Packet)>> {
         let Some(snapshot) = snapshot else {
             return Ok(None);
@@ -197,6 +201,9 @@ impl Worker {
                 ("ENGINE", &engine),
             ] {
                 command.arg("-D").arg(format!("{key}={}", val.display()));
+            }
+            if web && class == "SessionMain" {
+                command.args(["-D", "ENABLE_WEB=yes"]);
             }
             let cp = std::env::join_paths([
                 engine.clone(),
@@ -234,7 +241,11 @@ impl Worker {
             let _ = convert.wait();
             return Err(error);
         }
-        let mut child = builder("SessionMain")?
+        let deadline = Instant::now() + STARTUP;
+        let mut command = builder("SessionMain")?;
+        #[cfg(unix)]
+        let listener = std::os::unix::net::UnixListener::bind(work.join("dn.sock"))?;
+        let mut child = command
             .arg(&activity.application_class)
             .arg(&activity.class_name)
             .stdin(Stdio::piped())
@@ -253,10 +264,16 @@ impl Worker {
         });
         let mut worker = Worker {
             child,
+            #[cfg(unix)]
+            broker: None,
             frames,
             calls: 0,
         };
-        let initial = worker.next(STARTUP)?;
+        #[cfg(unix)]
+        {
+            worker.broker = Some(keys::Broker::start(listener, &mut worker.child)?);
+        }
+        let initial = worker.next(deadline.saturating_duration_since(Instant::now()))?;
         Ok(Some((worker, initial)))
     }
 
@@ -267,7 +284,12 @@ impl Worker {
         let mut input = self.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         input.write_all(b"stop\n")?;
         drop(input);
-        wait(&mut self.child, Duration::from_secs(3))
+        wait(&mut self.child, Duration::from_secs(3))?;
+        #[cfg(unix)]
+        if let Some(broker) = self.broker.take() {
+            broker.finish()?;
+        }
+        Ok(())
     }
 
     fn next(&mut self, timeout: Duration) -> io::Result<Packet> {
@@ -275,6 +297,10 @@ impl Worker {
             .frames
             .recv_timeout(timeout)
             .map_err(io::Error::other)??;
+        #[cfg(unix)]
+        if self.broker.as_ref().is_some_and(keys::Broker::ended) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         if packet.calls < self.calls {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -316,6 +342,7 @@ mod tests {
                 .unwrap();
             let worker = Worker {
                 child,
+                broker: None,
                 frames: mpsc::channel().1,
                 calls: 1,
             };

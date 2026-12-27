@@ -45,7 +45,9 @@ public final class RuntimeSessionCoordinator {
     return (session, info)
   }
 
-  public func startInBackground(for artifact: ApkArtifact) async throws -> RustRuntimeSessionInfo {
+  public func startInBackground(for artifact: ApkArtifact, web: Bool = false) async throws
+    -> RustRuntimeSessionInfo
+  {
     stop(for: artifact.id)
     let storage = storageRootURL.appendingPathComponent(
       Self.storageDirectoryName(for: artifact), isDirectory: true)
@@ -53,7 +55,7 @@ public final class RuntimeSessionCoordinator {
     // Keep that ownership on MainActor, move the blocking handshake off it.
     let channel = RustRuntimeSession(locator: locator)
     try channel.startProcess(
-      apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage)
+      apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage, web: web)
     guard let input = channel.pendingInput, let process = channel.process else {
       throw RustRuntimeSessionError.runtimeFailed
     }

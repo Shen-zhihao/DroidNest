@@ -14,6 +14,7 @@ import java.nio.file.Path;
 // packets. Guest diagnostics must not become part of the frame stream.
 public final class SessionMain extends AndroidSession {
     public static void main(String[] args) {
+        System.setProperty("droidnest.sessionKeys", "true");
         System.setOut(System.err);
         try {
             start(Path.of(args[0]), args[1], args[2], SessionMain.class);
@@ -48,7 +49,9 @@ public final class SessionMain extends AndroidSession {
                 elapsed = 400;
             } else if (command.length == 2 && command[0].equals("key")) {
                 pump.key(command[1]);
-                elapsed = 220;
+                elapsed = command[1].equals("escape") ? 450 : 220;
+            } else if (line.equals("refresh")) {
+                elapsed = 500;
             } else {
                 throw new IllegalArgumentException("invalid frame request");
             }

@@ -120,6 +120,7 @@ public class AndroidSession {
     public void session() throws Exception {
         org.robolectric.shadows.ShadowChoreographer.setPaused(true);
         org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        if (Boolean.getBoolean("droidnest.sessionKeys")) SessionKeys.install();
         GuestBridge.open(archive());
         try {
             ApplicationLifecycleMonitorRegistry.getInstance().addLifecycleCallback(callback);

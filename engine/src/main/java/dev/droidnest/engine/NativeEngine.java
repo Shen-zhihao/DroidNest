@@ -133,7 +133,10 @@ public final class NativeEngine implements AutoCloseable {
     public int logWrites() { return cpu.logWrites; }
 
     @Override
-    public void close() throws IOException { cpu.close(); }
+    public synchronized void close() throws IOException {
+        module = null;
+        cpu.close();
+    }
 
     private static final class Entry implements CodeHook {
         private UnHook hook;

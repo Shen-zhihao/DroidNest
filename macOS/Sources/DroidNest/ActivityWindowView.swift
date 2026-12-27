@@ -5,10 +5,15 @@ import SwiftUI
 struct ActivityWindowView: View {
   @ObservedObject var model: AppModel
   let artifactID: ApkArtifact.ID
+  @State private var confirmWebChange = false
+
+  private var webEnabled: Bool { model.webSessions.contains(artifactID) }
 
   var body: some View {
     Group {
-      if let runtimeView = model.runtimeView(for: artifactID) {
+      if model.starting.contains(artifactID) {
+        ProgressView("正在重新启动应用…")
+      } else if let runtimeView = model.runtimeView(for: artifactID) {
         RuntimeViewRenderer(node: runtimeView) { input in
           model.sendInput(input, to: artifactID)
         }
@@ -31,10 +36,35 @@ struct ActivityWindowView: View {
       model.artifacts.first(where: { $0.id == artifactID })?.displayName ?? "Android Activity"
     )
     .onDisappear { model.closeActivity(artifactID) }
+    .task(id: webEnabled) {
+      guard webEnabled else { return }
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        if !Task.isCancelled && webEnabled {
+          model.sendInput(RuntimeInputEvent(kind: "refresh"), to: artifactID)
+        }
+      }
+    }
+    .alert(webEnabled ? "重启并离线运行？" : "允许 Airhand 本次联网？", isPresented: $confirmWebChange) {
+      Button("取消", role: .cancel) {}
+      Button(webEnabled ? "离线重启" : "联网重启") {
+        let enable = !webEnabled
+        Task { await model.changeWebAccess(for: artifactID, enabled: enable) }
+      }
+    } message: {
+      Text(
+        webEnabled ? "本次会话和输入内容将被清除。" : "重启后允许原包通过 TCP 443 访问网络。请仅使用测试账号。登录与远控尚未验证，关窗后清除会话，下次默认离线。")
+    }
     .toolbar {
       ToolbarItem(placement: .principal) {
         if case .frame = model.runtimeView(for: artifactID) {
-          Text("离线预览").font(.caption).foregroundStyle(.secondary)
+          Button(
+            webEnabled ? "联网测试" : "离线预览", systemImage: webEnabled ? "network" : "network.slash"
+          ) {
+            confirmWebChange = true
+          }
+          .labelStyle(.titleAndIcon)
+          .help(webEnabled ? "重启并离线运行" : "允许本次联网测试")
         } else if let activity = model.runtimeActivityInfo(for: artifactID) {
           Text(activity.className)
             .font(.callout.monospaced())
