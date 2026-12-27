@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 AIRHAND = '22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c'
-MODES = {'isolation': 'IsolationTest', 'native': 'NativeEngineTest'}
+MODES = {'isolation': 'IsolationTest', 'native': 'NativeEngineTest', 'android': 'AndroidSessionTest', 'convert': 'ApkClasses'}
 
 
 def run(engine, mode, source, directory):
@@ -27,6 +27,14 @@ def run(engine, mode, source, directory):
         archive.chmod(0o400)
         argument = str(archive)
 
+    if mode == 'android':
+        result = launch(engine, 'convert', argument, work, archive)
+        if result:
+            return result
+    return launch(engine, mode, argument, work, archive)
+
+
+def launch(engine, mode, argument, work, archive):
     home = Path(subprocess.check_output(
         ['/usr/libexec/java_home', '-v', '21'], text=True).strip()).resolve()
     java = home / 'bin/java'
@@ -35,7 +43,9 @@ def run(engine, mode, source, directory):
         args.extend(['-D', f'{key}={value}'])
     args.extend(['-f', str(Path(__file__).with_name('worker.sb')), str(java),
                  '-Djdk.lang.Process.launchMechanism=FORK', '-Xmx1536m', '-Xverify:all', '-XX:-UsePerfData', '-Djava.awt.headless=true',
-                 f'-Duser.home={work}', f'-Djava.io.tmpdir={work}', '-cp', f'{engine}:{engine}/*',
+                 '-Drobolectric.offline=true', f'-Drobolectric.dependency.dir={engine}',
+                 '-Drobolectric.enabledSdks=35', '-Drobolectric.logging.enabled=false',
+                 f'-Duser.home={work}', f'-Djava.io.tmpdir={work}', '-cp', f'{engine}:{engine}/*:{work}/application.jar',
                  'dev.droidnest.engine.' + MODES[mode], argument])
     child = subprocess.Popen(args, cwd=work, start_new_session=True, stdin=subprocess.DEVNULL,
                              env={'HOME': str(work), 'TMPDIR': str(work), 'LANG': 'en_US.UTF-8'})

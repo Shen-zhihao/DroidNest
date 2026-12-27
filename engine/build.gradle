@@ -4,14 +4,50 @@ if (project.hasProperty('output')) {
     layout.buildDirectory = file(project.property('output'))
 }
 
-repositories { mavenCentral() }
+repositories {
+    mavenCentral()
+    google { content { includeGroupByRegex 'androidx.*' } }
+}
 
 dependencyLocking { lockAllConfigurations() }
+
+configurations { framework; androidTestLibs }
 
 dependencies {
     implementation 'com.github.zhkl0228:unidbg-android:0.9.9'
     implementation 'com.github.zhkl0228:unidbg-unicorn2:0.9.9'
     runtimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+    implementation 'de.femtopedia.dex2jar:dex-translator:2.4.39'
+    implementation 'org.ow2.asm:asm:9.11.1'
+    implementation 'org.ow2.asm:asm-commons:9.11.1'
+    implementation 'org.ow2.asm:asm-tree:9.11.1'
+    implementation 'junit:junit:4.13.2'
+    implementation('org.robolectric:robolectric:4.16.1') {
+        exclude group: 'androidx.test'
+        exclude group: 'androidx.test.espresso'
+    }
+    androidTestLibs 'androidx.test:monitor:1.8.0@aar'
+    androidTestLibs 'androidx.test.espresso:espresso-idling-resource:3.7.0@aar'
+    framework 'org.robolectric:android-all-instrumented:15-robolectric-13954326-i7'
+}
+
+// Java Gradle projects do not unpack the classes.jar inside an Android archive.
+def androidTestClasses = tasks.register('androidTestClasses', Sync) {
+    from({
+        configurations.androidTestLibs.collect { aar ->
+            zipTree(aar).matching { include 'classes.jar' }
+        }
+    }) {
+        eachFile { item -> item.name = item.file.parentFile.name + '.jar' }
+    }
+    into layout.buildDirectory.dir('android-test')
+}
+
+dependencies {
+    compileOnly files(configurations.framework)
+    implementation files(fileTree(layout.buildDirectory.dir('android-test')) {
+        include '*.jar'
+    }).builtBy(androidTestClasses)
 }
 
 // No APK is opened by Gradle. Only the isolated worker runs integration tests.
@@ -19,5 +55,6 @@ tasks.register('assembleEngine', Sync) {
     from sourceSets.main.output
     from sourceSets.test.output
     from configurations.testRuntimeClasspath
+    from configurations.framework
     into layout.buildDirectory.dir('engine')
 }

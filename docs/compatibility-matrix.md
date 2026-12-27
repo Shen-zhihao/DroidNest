@@ -88,3 +88,16 @@ Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained 
 ## Limits
 
 The launcher and custom Application must live in the same DEX. There is no ART, general cross-DEX linking, split APK loading, Android system image, general JNI environment or full Compose state engine. Preferences last for one launch. Keyboard and raw pointer events cover transport only. These checks did not exercise Finder defaults, live keyboard focus, network, audio, camera or background services.
+
+## Isolated JVM startup
+
+The hash-pinned original Airhand release also ran through the separate
+[Android startup test](../engine/README.md#application-startup-check).
+Conversion accounted for 4,287 classes and 18,225 declared methods.
+With Android API 35 framework resources, two providers initialized, the
+original Application returned from onCreate, one native call returned and
+one guest log write was observed. The app resource label was 来控鸭·测试服 and
+the phone launcher was app.airhand.android.ui.MainActivity. An additional
+class-loading probe verified 4,283 classes. Four referenced the unavailable
+legacy android.view.RenderNode API. Those paths remain unverified. The
+default Rust session still reports its original native library error.

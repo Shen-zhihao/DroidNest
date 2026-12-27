@@ -1,0 +1,131 @@
+package dev.droidnest.engine;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.ContentProvider;
+import android.content.pm.PackageManager;
+import java.util.Arrays;
+import java.util.Comparator;
+import androidx.test.runner.lifecycle.ApplicationLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.ApplicationStage;
+import androidx.test.runner.lifecycle.ApplicationLifecycleCallback;
+import net.dongliu.apk.parser.ApkFile;
+import org.junit.Test;
+import org.junit.runner.JUnitCore;
+import org.junit.runner.RunWith;
+import org.junit.runners.model.InitializationError;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.LooperMode;
+import org.robolectric.annotation.experimental.LazyApplication;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
+import java.util.Properties;
+
+@RunWith(AndroidSession.Runner.class)
+@Config(sdk = 35, qualifiers = "zh-rCN-w400dp-h760dp-normal-notlong-port-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+@LazyApplication(LazyApplication.LazyLoad.ON)
+public final class AndroidSession {
+    public static final class Runner extends RobolectricTestRunner {
+        public Runner(Class<?> type) throws InitializationError {
+            super(type);
+        }
+
+        @Override
+        protected Properties getBuildSystemApiProperties() {
+            Properties config = new Properties();
+            config.setProperty("android_resource_apk", archive().toUri().toString());
+            config.setProperty("android_merged_manifest", Path.of("manifest.xml").toUri().toString());
+            return config;
+        }
+    }
+
+    public static String start(Path apk, String application, String launcher) throws Exception {
+        try (ApkFile file = new ApkFile(apk.toFile())) {
+            Files.writeString(Path.of("manifest.xml"), file.getManifestXml());
+        }
+        System.setProperty("droidnest.apk", apk.toString());
+        System.setProperty("droidnest.application", application);
+        System.setProperty("droidnest.launcher", launcher);
+        System.clearProperty("droidnest.startup");
+        var result = JUnitCore.runClasses(AndroidSession.class);
+        if (!result.wasSuccessful() || result.getRunCount() != 1) {
+            for (var failure : result.getFailures()) failure.getException().printStackTrace();
+            throw new IllegalStateException("Android session did not complete");
+        }
+        return System.getProperty("droidnest.startup");
+    }
+
+    private static Path archive() {
+        return Path.of(System.getProperty("droidnest.apk"));
+    }
+
+    private int providers;
+    private boolean created;
+    private final ApplicationLifecycleCallback callback = this::lifecycle;
+
+    private void lifecycle(Application app, ApplicationStage stage) {
+        if (stage == ApplicationStage.CREATED) {
+            created = true;
+            return;
+        }
+        if (stage != ApplicationStage.PRE_ON_CREATE) return;
+        try {
+            var info = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                    PackageManager.GET_PROVIDERS | PackageManager.GET_META_DATA);
+            if (info.providers == null) return;
+            String process = app.getApplicationInfo().processName;
+            if (process == null) process = app.getPackageName();
+            Arrays.sort(info.providers, Comparator.comparingInt(provider -> -provider.initOrder));
+            for (var provider : info.providers) {
+                if (!provider.enabled || (provider.processName != null && !process.equals(provider.processName))) {
+                    continue;
+                }
+                var type = Class.forName(provider.name).asSubclass(ContentProvider.class);
+                Robolectric.buildContentProvider(type).create(provider);
+                providers++;
+            }
+        } catch (Exception failure) {
+            // The monitor catches RuntimeException in listeners. Provider failure
+            // must stop initialization before calling Application.onCreate.
+            throw new LinkageError("provider startup failed", failure);
+        }
+    }
+
+    @Test
+    public void session() throws Exception {
+        GuestBridge.open(archive());
+        try {
+            ApplicationLifecycleMonitorRegistry.getInstance().addLifecycleCallback(callback);
+            Application app = RuntimeEnvironment.getApplication();
+            if (!created || !app.getClass().getName().equals(System.getProperty("droidnest.application"))) {
+                throw new IllegalStateException("Application " + app.getClass().getName() + " created=" + created + " providers=" + providers + " JNI=" + GuestBridge.calls());
+            }
+            String label = app.getString(app.getApplicationInfo().labelRes);
+            String status = app.getClass().getName() + " providers=" + providers
+                    + " guestCalls=" + GuestBridge.calls() + " logWrites=" + GuestBridge.logWrites()
+                    + " label=" + label;
+            var launcher = Class.forName(System.getProperty("droidnest.launcher")).asSubclass(Activity.class);
+            var activity = Robolectric.buildActivity(launcher).setup();
+            try {
+                ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+                if (activity.get().isFinishing() || activity.get().isDestroyed()) {
+                    throw new IllegalStateException("launcher finished before display");
+                }
+                System.setProperty("droidnest.startup", status + " activity=" + launcher.getName());
+            } finally {
+                activity.pause().stop().destroy();
+            }
+        } finally {
+            GuestBridge.close();
+        }
+    }
+}

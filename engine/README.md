@@ -36,3 +36,25 @@ objects, framework resources and Java runtime before distributing any engine.
   The software CPU backend and its transitive components stay local to this
   experiment pending distribution review.
 - The development JDK comes from the machine. No JRE or Android image is shipped.
+
+## Application startup check
+
+```sh
+python3 -B engine/run.py engine/build/engine android "$DROIDNEST_AIRHAND_APK"
+```
+
+This runs two restricted JVMs in sequence. The first converts the original DEX
+to a temporary JAR with [dex2jar](https://github.com/ThexXTURBOXx/dex2jar)
+2.4.39. It preserves DEX class and method names, models constructor calls made
+directly to an ancestor, refines merged references at use sites, and links
+static native calls to the ARM64 guest. Conversion exceptions or a missing
+method stop the run. The original APK remains the framework resource path.
+
+The second JVM keeps verification enabled and starts the app in
+[Robolectric](https://robolectric.org/architecture/) 4.16.1 with its Android 15
+framework JAR, native graphics and paused main looper. The monitor installs
+same-process providers before Application.onCreate. The test checks both
+providers, the actual Application, JNI and log counts, localized resource and
+the launcher Activity. This checks startup only. It does not sign, patch or
+rebuild the input APK. JNI signatures other than the two above are rejected
+at the point of invocation. This experiment is not a general ART replacement.
