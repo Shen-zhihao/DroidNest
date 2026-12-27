@@ -1,5 +1,7 @@
 # DroidNest Runtime Status
 
+This is a historical snapshot. See the [current APK compatibility matrix](../compatibility-matrix.md) for the Kotlin sample, the updated Airhand launch path and the Application initialization boundary.
+
 This document records the current implementation boundary and local verification for the `droidnest-compatible-apk-runtime` branch.
 
 ## Repository state

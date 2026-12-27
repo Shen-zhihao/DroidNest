@@ -34,7 +34,7 @@
 - [x] DEX header、Manifest、Activity 重定向、常用寄存器指令和基础标准 View 桥接。
 - [x] `resources.arsc` 基础字符串、编译版 AXML 布局膨胀和资源布局加载。
 - [x] Compose 基础 ViewBuilder、诊断 View 和多 APK session coordinator。
-- [x] Airhand 已进入真实目标 `TvActivity` 的 `created → view → started → resumed`，host 仍需补齐重定向身份验证。
+- [x] Airhand 已进入真实目标 `TvActivity` 的 `created → view → started → resumed`，宿主已区分启动类和当前类。最新验证按桌面设备配置进入 MainActivity，电视入口单独回归。
 
 ### Stage 1: Make DEX execution typed and bounded
 
@@ -52,10 +52,10 @@
 - `interpret_activity_on_create(...) -> Result<ActivityExecution, InterpreterError>`
 
 - [x] Parse proto return and parameter types into `DexMethodReference`.
-- [ ] Distinguish void, object, integer and wide method results in `move-result*`.
-- [ ] Add a hard instruction count and call depth limit with stable `execution_limit` diagnostics.
+- [x] Distinguish void, object, integer and wide method results in `move-result*`.
+- [x] Add a hard instruction count and call depth limit with stable `execution_limit` diagnostics.
 - [ ] Add tests for malformed branches, loop limits, 35c/3rc calls, and wide register pairs.
-- [ ] Propagate nested method failures with the original method, opcode, program counter and call depth instead of converting them to a generic object placeholder.
+- [x] Propagate nested method failures with the original method, opcode, program counter and call depth instead of converting them to a generic object placeholder.
 - [ ] Keep unknown external calls as typed placeholders only when the return shape is known.
 - [x] Add protocol fields for `launchActivity` and `activeActivity`, and make Swift accept redirected lifecycle events.
 - [x] Run Airhand and record the first new boundary.
@@ -104,11 +104,13 @@
 Compose preflight must use the Airhand call trace and record the first blocking method. The bridge may produce a basic tree only when the reachable primitive path is verified. A diagnostic result is the accepted outcome for an unreachable or unsupported Composer path.
 
 - [x] Trace Compose method families and preserve the first unsupported method in diagnostic data.
-- [ ] Recognize `ComposeView`, `setContent`, basic Text/Column/Row/Button/Spacer calls and simple padding/spacing values.
-- [ ] Convert direct reachable Compose primitives into the existing View tree.
-- [ ] Keep one initial composition pass with no general Composer snapshot/recomposition engine.
+- [x] Recognize `ComposeView`, `setContent`, basic Text/Column/Row/Button/Spacer calls and simple padding/spacing values.
+- [x] Convert direct reachable Compose primitives into the existing View tree.
+- [x] Keep one initial composition pass with no general Composer snapshot/recomposition engine.
 - [x] Verify Airhand emits a precise diagnostic containing the blocking method.
-- [ ] Commit with `runtime：接入 Compose 基础控件桥接`.
+- [x] Commit with `runtime：接入 Compose 基础控件桥接`.
+
+The [sample and Airhand evidence](../../compatibility-matrix.md) cover the first composition pass. The next dependency is Application creation and initialization before Activity startup, including a clear boundary when a required Android service is unavailable.
 
 ### Stage 4: Basic input and per-window services
 
@@ -156,6 +158,6 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 
 - [ ] Finder/Dock/dnd/menu bar import and restart persistence pass.
 - [ ] At least one traditional APK renders a real basic View tree.
-- [ ] Airhand reaches a Compose bridge result with either basic controls or a precise first blocker.
+- [x] Airhand reaches a Compose bridge result with either basic controls or a precise first blocker.
 - [x] Input and clipboard transport behavior is scoped per session.
 - [x] Compatibility matrix and release package checks are current.

@@ -1,110 +1,112 @@
 #!/bin/zsh
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  print -u2 "usage: $0 <apk-path>"
+if [[ $# -ne 1 || ! -f "$1" ]]; then
+  print -u2 "usage: $0 <existing-apk-path>"
   exit 2
 fi
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-apk_path="$1"
-runtime_binary="$project_root/runtime/target/release/droidnest-runtime"
-temporary_directory="$(mktemp -d -t droidnest-real-apk.XXXXXX)"
-build_target_directory="$temporary_directory/cargo-target"
-result_output="$(mktemp -t droidnest-real-apk-result.XXXXXX)"
-
-cleanup() {
-  find "$temporary_directory" -depth -delete 2>/dev/null || true
-}
-
-finalize() {
-  cleanup
-  find "$result_output" -depth -delete 2>/dev/null || true
-}
-trap finalize EXIT INT TERM
-
-if [[ ! -f "$apk_path" ]]; then
-  print -u2 "APK does not exist: $apk_path"
-  exit 1
-fi
-
-if [[ ! -x "$runtime_binary" ]]; then
-  CARGO_TARGET_DIR="$build_target_directory" \
-    cargo build --manifest-path "$project_root/runtime/Cargo.toml" --release
-  runtime_binary="$build_target_directory/release/droidnest-runtime"
-fi
-
-inspect_output="$temporary_directory/inspect.json"
-session_output="$temporary_directory/session.jsonl"
-storage_directory="$temporary_directory/storage"
-"$runtime_binary" inspect "$apk_path" > "$inspect_output"
-printf '%s\n%s\n' '{"command":"start_activity"}' '{"command":"shutdown"}' \
-  | "$runtime_binary" session "$apk_path" --storage-root "$storage_directory" > "$session_output"
-
-python3 - "$inspect_output" "$session_output" "$apk_path" "$result_output" <<'PY'
+exec python3 - "$project_root" "$1" <<'PY'
 import json
+import os
 import pathlib
+import signal
+import subprocess
 import sys
+import tempfile
 
-inspect_path, session_path, apk_path, result_path = sys.argv[1:]
-inspect = json.loads(pathlib.Path(inspect_path).read_text())
-events = [json.loads(line) for line in pathlib.Path(session_path).read_text().splitlines() if line]
-ready = next((event for event in events if event.get("event") == "ready"), None)
-activity_events = [event for event in events if event.get("event") == "activity"]
-view_events = [event for event in events if event.get("event") == "view"]
-errors = [event for event in events if event.get("event") == "error"]
-activity_states = [event["activity"]["state"] for event in activity_events if event.get("activity")]
-expected_activity_states = ["created", "started", "resumed", "paused", "stopped", "destroyed"]
-view_event = view_events[-1] if view_events else None
-view = view_event.get("view") if view_event else None
-is_diagnostic = isinstance(view, dict) and view.get("type") == "diagnostic"
 
-first_unsupported_operation = None
-if is_diagnostic:
-    first_unsupported_operation = view.get("firstUnsupportedOperation")
-    detail = view.get("detail", "")
-    if first_unsupported_operation is None and "Compose Runtime 桥接停在 " in detail:
-        first_unsupported_operation = detail.split("Compose Runtime 桥接停在 ", 1)[1].split("。", 1)[0]
-    elif first_unsupported_operation is None and "最近调用 " in detail:
-        first_unsupported_operation = detail.split("最近调用 ", 1)[1].split("、", 1)[0].rstrip("。")
+def classify(node):
+    if not isinstance(node, dict):
+        return "missing", None
+    kind = node.get("type")
+    if kind == "diagnostic":
+        return kind, node.get("firstUnsupportedOperation")
+    if kind in ("scroll", "layout"):
+        return classify(node.get("child"))
+    if kind in ("column", "row"):
+        results = [classify(child) for child in node.get("children", [])]
+        for result in results:
+            if result[0] == "diagnostic":
+                return result
+        if results and all(result[0] == "layoutOnly" for result in results):
+            return "layoutOnly", None
+        if any(result[0] == "rendered" for result in results):
+            return "rendered", None
+    if kind == "spacer":
+        return "layoutOnly", None
+    if kind in ("text", "button") and isinstance(node.get("text"), str):
+        return "rendered", None
+    if kind == "image" and (node.get("systemName") or node.get("system_name")):
+        return "rendered", None
+    return "missing", None
+
+
+def interrupted(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, interrupted)
+signal.signal(signal.SIGHUP, interrupted)
+root, apk = sys.argv[1:]
+with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
+    directory = pathlib.Path(tmp)
+    binary = os.environ.get("DROIDNEST_RUNTIME_PATH")
+    if not binary:
+        target = directory / "cargo-target"
+        subprocess.run([
+            "cargo", "build", "--release", "--locked", "--manifest-path",
+            str(pathlib.Path(root) / "runtime/Cargo.toml"), "--target-dir", str(target),
+        ], check=True, stdout=sys.stderr)
+        binary = target / "release/droidnest-runtime"
+
+    inspection = subprocess.run([binary, "inspect", apk], capture_output=True, text=True, timeout=60)
+    inspect = json.loads(inspection.stdout)
+    session = subprocess.run(
+        [binary, "session", apk, "--storage-root", directory / "storage"],
+        input='{"command":"start_activity"}\n{"command":"shutdown"}\n',
+        capture_output=True, text=True, timeout=60,
+    )
+    events = [json.loads(line) for line in session.stdout.splitlines() if line]
+    ready = next((e.get("data") for e in events if e.get("event") == "ready"), None)
+    data = ready or {}
+    launch = data.get("launchActivity") or data.get("activity", {}).get("className")
+    activities = [e["activity"] for e in events if e.get("event") == "activity"]
+    names = [e.get("className") for e in activities]
+    states = [e.get("state") for e in activities]
+    order = [e.get("event") for e in events]
+    view_event = next((e for e in events if e.get("event") == "view"), None)
+    kind, operation = classify((view_event or {}).get("view"))
+    errors = [e for e in events if e.get("event") == "error"]
+    lifecycle = (
+        order == ["ready", "activity", "view"] + ["activity"] * 5 + ["stopped"]
+        and states == ["created", "started", "resumed", "paused", "stopped", "destroyed"]
+        and bool(names[0]) and len(set(names)) == 1
+    )
 
 result = {
-    "apk": apk_path,
+    "apk": apk,
     "inspection": inspect,
     "ready": ready is not None,
-    "activityStates": activity_states,
-    "lifecycleComplete": activity_states == expected_activity_states,
+    "launchActivity": launch,
+    "activeActivity": names[0] if names else None,
+    "dexVersion": data.get("activity", {}).get("dexVersion"),
+    "activityStates": states,
+    "lifecycleComplete": lifecycle,
     "viewEvent": view_event,
-    "viewKind": "diagnostic" if is_diagnostic else ("rendered" if view is not None else "missing"),
-    "diagnosticView": view_event if is_diagnostic else None,
-    "renderedView": view_event if view is not None and not is_diagnostic else None,
-    "firstUnsupportedOperation": first_unsupported_operation,
+    "viewKind": kind,
+    "diagnosticView": view_event if kind == "diagnostic" else None,
+    "renderedView": view_event if kind == "rendered" else None,
+    "firstUnsupportedOperation": operation,
     "errors": errors,
-    "stopped": any(event.get("event") == "stopped" for event in events),
-}
-if errors:
-    raise SystemExit("runtime emitted error events")
-if inspect.get("ok") is not True or ready is None or result["stopped"] is not True:
-    raise SystemExit("runtime session did not complete the required handshake")
-if result["lifecycleComplete"] is not True:
-    raise SystemExit("runtime session lifecycle did not complete in order")
-if view is None:
-    raise SystemExit("runtime session did not emit a View event")
-pathlib.Path(result_path).write_text(json.dumps(result, ensure_ascii=False, indent=2))
-PY
-
-cleanup
-python3 - "$result_output" "$temporary_directory" <<'PY'
-import json
-import pathlib
-import sys
-
-result_path, temporary_directory = sys.argv[1:]
-result = json.loads(pathlib.Path(result_path).read_text())
-result["cleanup"] = {
-    "temporaryDirectoryRemoved": not pathlib.Path(temporary_directory).exists(),
+    "stopped": bool(order) and order[-1] == "stopped",
+    "exitCode": session.returncode,
+    "cleanup": {"temporaryDirectoryRemoved": not directory.exists()},
 }
 print(json.dumps(result, ensure_ascii=False, indent=2))
-if result["cleanup"]["temporaryDirectoryRemoved"] is not True:
-    raise SystemExit("temporary verification directory was not removed")
+if (inspection.returncode or session.returncode or inspect.get("ok") is not True
+        or errors or not lifecycle or kind == "missing" or not launch or directory.exists()
+        or data.get("package") != inspect.get("data")):
+    raise SystemExit(1)
 PY

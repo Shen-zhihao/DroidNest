@@ -6,7 +6,9 @@ The long-term goal is a Coherence-like experience. An Android app should launch 
 
 ## Current status
 
-The project is at the **minimal DEX execution and View rendering seam** stage. The native macOS shell imports APK files and the Rust runtime reads the APK archive, compiled `AndroidManifest.xml`, and the first `classes.dex`. DroidNest displays the package name, version name, version code, native ABIs, and requested permissions. It can resolve a launch Activity, execute a small entry-method instruction subset, build basic Text, Button, Image, Column, Row, Scroll, and Spacer View nodes, and render them in a native macOS window.
+The project is at the **minimal DEX execution and View rendering seam** stage. The native macOS shell imports APK files and the Rust runtime reads the APK archive, compiled `AndroidManifest.xml`, and the DEX containing the launcher. DroidNest displays the package name, version name, version code, native ABIs, and requested permissions. It can resolve a launch Activity, execute a small entry-method instruction subset, build basic Text, Button, Image, Column, Row, Scroll, and Spacer View nodes, and render them in a native macOS window.
+
+The [Kotlin Compose sample](samples/compose/) exercises an initial Column, Row, Spacer, Text and Button through the DEX interpreter. [Reproduction steps and observed APK results](docs/compatibility-matrix.md) distinguish a generated View tree from a compatibility diagnostic. Airhand 1.0.3 still requires Android Application startup.
 
 Only `.apk` files are accepted in this milestone. Split and bundle containers (`.apks`, `.apkm`, `.xapk`) are recognized by the runtime package-kind primitive but are not inspectable yet.
 
@@ -50,7 +52,7 @@ After the app bundle is registered with Launch Services, opening an `.apk` from 
 
 `swift run DroidNest` finds `runtime/target/release/droidnest-runtime` or `runtime/target/debug/droidnest-runtime` relative to the executable or current directory and prefers the newer build. A packaged app can bundle the helper at `Contents/Helpers/droidnest-runtime`, or set `DROIDNEST_RUNTIME_PATH` explicitly. See [docs/runtime-protocol.md](docs/runtime-protocol.md) for the host-to-runtime protocol.
 
-The prototype copies imported APK files into its private application data directory and displays the inspected package metadata. The “启动运行时” action starts the helper, reads the launch Activity from `classes.dex`, interprets the supported `onCreate` path, and opens an Android Activity window with the generated basic View. The same view can stop the session. General DEX execution, Android layout inflation, and native surface rendering remain under development.
+The prototype copies imported APK files into its private application data directory and displays the inspected package metadata. The “启动运行时” action starts the helper, locates the launch Activity in the APK, interprets the supported `onCreate` path, and opens an Android Activity window with the generated basic View. The same view can stop the session. General DEX execution, Android layout inflation, and native surface rendering remain under development.
 
 ## Design direction
 
