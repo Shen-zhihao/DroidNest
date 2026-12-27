@@ -33,12 +33,21 @@ public struct ApkArtifactStore: Sendable {
     into existingArtifacts: [ApkArtifact]
   ) -> MergeResult {
     var mergedArtifacts = existingArtifacts
-    var obsoleteSourcePaths: [String] = []
-
-    for importedArtifact in importedArtifacts {
-      guard let existingIndex = mergedArtifacts.firstIndex(where: {
-        $0.packageInfo.packageName == importedArtifact.packageInfo.packageName
-      }) else {
+    // Resolve the last version of each package before comparing it with a
+    // running installation. Preserve the order in which packages appeared.
+    var latest = Dictionary(
+      importedArtifacts.map { ($0.packageInfo.packageName, $0) },
+      uniquingKeysWith: { _, last in last }
+    )
+    for input in importedArtifacts {
+      guard let importedArtifact = latest.removeValue(forKey: input.packageInfo.packageName) else {
+        continue
+      }
+      guard
+        let existingIndex = mergedArtifacts.firstIndex(where: {
+          $0.packageInfo.packageName == importedArtifact.packageInfo.packageName
+        })
+      else {
         mergedArtifacts.append(importedArtifact)
         continue
       }
@@ -47,13 +56,14 @@ public struct ApkArtifactStore: Sendable {
       if existingArtifact.sourceDigest != nil,
         existingArtifact.sourceDigest == importedArtifact.sourceDigest
       {
-        obsoleteSourcePaths.append(importedArtifact.sourcePath)
-      } else {
-        obsoleteSourcePaths.append(existingArtifact.sourcePath)
-        mergedArtifacts[existingIndex] = importedArtifact
+        continue
       }
+      mergedArtifacts[existingIndex] = importedArtifact
     }
 
+    let retained = Set(mergedArtifacts.map(\.sourcePath))
+    let obsoleteSourcePaths = (existingArtifacts + importedArtifacts)
+      .map(\.sourcePath).filter { !retained.contains($0) }
     return MergeResult(
       artifacts: mergedArtifacts,
       obsoleteSourcePaths: obsoleteSourcePaths

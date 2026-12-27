@@ -47,12 +47,12 @@ struct ContentView: View {
             if model.runtimeView(for: artifact.id) != nil {
               openWindow(value: artifact.id)
             } else {
-              dismissWindow(id: "android-activity")
+              dismissWindow(value: artifact.id)
             }
           },
           onRemove: {
             model.removeArtifact(artifact)
-            dismissWindow(id: "android-activity")
+            dismissWindow(value: artifact.id)
           }
         )
       } else if model.artifacts.isEmpty {
@@ -112,11 +112,9 @@ struct ContentView: View {
       }
       return true
     }
-    .onChange(of: model.runtimeViews) { _, views in
-      guard let artifactID = model.selectedArtifactID, views[artifactID] != nil else {
-        return
-      }
-      openWindow(value: artifactID)
+    .onAppear {
+      model.showImportedActivity = { [openWindow] id in openWindow(value: id) }
+      model.closeReplacedActivity = { [dismissWindow] id in dismissWindow(value: id) }
     }
   }
 }

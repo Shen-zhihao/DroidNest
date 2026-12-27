@@ -4,16 +4,16 @@ import Foundation
 @MainActor
 final class DroidNestAppDelegate: NSObject, NSApplicationDelegate {
   private var openHandler: (([URL]) -> Void)?
-  private var pendingURLs: [URL] = []
+  private var pendingRequests: [[URL]] = []
 
   func configureOpenHandler(_ handler: @escaping ([URL]) -> Void) {
     openHandler = handler
-    guard pendingURLs.isEmpty == false else {
-      return
+    // Each Finder event should launch its own first successfully imported APK.
+    let requests = pendingRequests
+    pendingRequests.removeAll()
+    for urls in requests {
+      handler(urls)
     }
-    let urls = pendingURLs
-    pendingURLs.removeAll()
-    handler(urls)
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -32,7 +32,7 @@ final class DroidNestAppDelegate: NSObject, NSApplicationDelegate {
     if let openHandler {
       openHandler(urls)
     } else {
-      pendingURLs.append(contentsOf: urls)
+      pendingRequests.append(urls)
     }
   }
 }

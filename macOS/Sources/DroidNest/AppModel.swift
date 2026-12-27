@@ -11,8 +11,13 @@ final class AppModel: ObservableObject {
   @Published private(set) var runtimeViews: [ApkArtifact.ID: RuntimeViewNode] = [:]
   @Published private(set) var runtimeActivityInfos: [ApkArtifact.ID: RuntimeActivityInfo] = [:]
 
+  var showImportedActivity: ((ApkArtifact.ID) -> Void)?
+  var closeReplacedActivity: ((ApkArtifact.ID) -> Void)?
+  private var importFailures: [String] = []
+  private var pendingImports: [(urls: [URL], launchFirst: Bool)] = []
+
   let supportedContentTypes: [UTType] = [
-    UTType(filenameExtension: "apk") ?? .data,
+    UTType(filenameExtension: "apk") ?? .data
   ]
 
   private let importer: ApkImporter
@@ -56,17 +61,17 @@ final class AppModel: ObservableObject {
   }
 
   func importPackages(from result: Result<[URL], Error>, launchFirst: Bool) {
-    guard isImporting == false else {
-      return
-    }
-
     do {
       let urls = try result.get()
       guard urls.isEmpty == false else {
         notice = "没有选择 APK 文件"
         return
       }
-      startImport(urls, launchFirst: launchFirst)
+      if isImporting {
+        pendingImports.append((urls, launchFirst))
+      } else {
+        startImport(urls, launchFirst: launchFirst)
+      }
     } catch {
       if (error as? CocoaError)?.code == .userCancelled {
         return
@@ -84,17 +89,7 @@ final class AppModel: ObservableObject {
 
     do {
       let sessionInfo = try sessionCoordinator.start(for: artifact)
-      runtimeViews[artifact.id] = sessionInfo.rootView
-      runtimeActivityInfos[artifact.id] = sessionInfo.activity
-      let usesDiagnosticView: Bool
-      if case .diagnostic = sessionInfo.rootView {
-        usesDiagnosticView = true
-      } else {
-        usesDiagnosticView = false
-      }
-      notice = usesDiagnosticView
-        ? "\(artifact.displayName) 的 Activity 已进入 resumed，当前显示兼容性提示。"
-        : "\(artifact.displayName) 的 Activity 已进入 resumed，基础 View 已显示。"
+      display(sessionInfo, for: artifact)
     } catch {
       runtimeViews[artifact.id] = .diagnostic(
         title: "Activity 暂不可运行",
@@ -104,6 +99,21 @@ final class AppModel: ObservableObject {
       runtimeActivityInfos.removeValue(forKey: artifact.id)
       notice = error.localizedDescription
     }
+  }
+
+  private func display(_ sessionInfo: RustRuntimeSessionInfo, for artifact: ApkArtifact) {
+    runtimeViews[artifact.id] = sessionInfo.rootView
+    runtimeActivityInfos[artifact.id] = sessionInfo.activity
+    let usesDiagnosticView: Bool
+    if case .diagnostic = sessionInfo.rootView {
+      usesDiagnosticView = true
+    } else {
+      usesDiagnosticView = false
+    }
+    notice =
+      usesDiagnosticView
+      ? "\(artifact.displayName) 的 Activity 已进入 resumed，当前显示兼容性提示。"
+      : "\(artifact.displayName) 的 Activity 已进入 resumed，基础 View 已显示。"
   }
 
   func isRuntimeRunning(for artifact: ApkArtifact) -> Bool {
@@ -165,25 +175,87 @@ final class AppModel: ObservableObject {
   }
 
   private func finishImport(_ outcome: ImportOutcome) {
-    isImporting = false
-    let mergeResult = artifactStore.merge(outcome.artifacts, into: artifacts)
-    for sourcePath in mergeResult.obsoleteSourcePaths {
-      try? FileManager.default.removeItem(atPath: sourcePath)
+    importFailures.append(contentsOf: outcome.failures)
+    defer {
+      if pendingImports.isEmpty {
+        if let failure = importFailures.first {
+          notice = importFailures.count == 1 ? failure : "有 \(importFailures.count) 项未完成。\(failure)"
+          importFailures.removeAll()
+        }
+        isImporting = false
+      } else {
+        let next = pendingImports.removeFirst()
+        startImport(next.urls, launchFirst: next.launchFirst)
+      }
     }
-    if let importedArtifact = outcome.artifacts.first {
-      artifacts = mergeResult.artifacts
-      selectedArtifactID = artifacts.first {
-        $0.packageInfo.packageName == importedArtifact.packageInfo.packageName
-      }?.id
+    guard let first = outcome.artifacts.first else { return }
+    let package = first.packageInfo.packageName
+    var incoming = outcome.artifacts
+    var merged = artifactStore.merge(incoming, into: artifacts)
+    var target = merged.artifacts.first { $0.packageInfo.packageName == package }
+    var prepared: RustRuntimeSessionInfo?
+
+    // Only the requested launch target may execute. Keep the old session and
+    // its APK intact while the replacement starts under its own artifact ID.
+    if outcome.launchFirst, let candidate = target,
+      let installed = artifacts.first(where: { $0.packageInfo.packageName == package }),
+      installed.id != candidate.id
+    {
+      do {
+        let info = try sessionCoordinator.start(for: candidate)
+        if case .diagnostic = info.rootView {
+          throw RustRuntimeSessionError.rejected(code: "view_missing")
+        }
+        prepared = info
+      } catch {
+        sessionCoordinator.stop(for: candidate.id)
+        importFailures.append("已保留 \(installed.displayName) 的原版本。\(error.localizedDescription)")
+        discardCopies(incoming.filter { $0.packageInfo.packageName == package }.map(\.sourcePath))
+        incoming.removeAll { $0.packageInfo.packageName == package }
+        guard !incoming.isEmpty else { return }
+        merged = artifactStore.merge(incoming, into: artifacts)
+        target = nil
+      }
     }
+
     do {
-      try artifactStore.save(artifacts)
-      notice = outcome.notice
+      try artifactStore.save(merged.artifacts)
     } catch {
-      notice = "\(outcome.notice)，安装记录暂未保存"
+      if prepared != nil, let target { sessionCoordinator.stop(for: target.id) }
+      importFailures.append("无法保存安装记录，请稍后重试。")
+      discardCopies(incoming.map(\.sourcePath))
+      return
     }
-    if outcome.launchFirst, let artifact = selectedArtifact {
-      launch(artifact)
+    let retained = Set(merged.artifacts.map(\.id))
+    for previous in artifacts where !retained.contains(previous.id) {
+      stopRuntime(for: previous)
+      closeReplacedActivity?(previous.id)
+    }
+    discardCopies(merged.obsoleteSourcePaths)
+    artifacts = merged.artifacts
+    notice = "已导入 \(incoming.count) 个 APK 文件"
+    guard let target else { return }
+    selectedArtifactID = target.id
+    if outcome.launchFirst {
+      if let prepared {
+        display(prepared, for: target)
+      } else {
+        openArtifact(target)
+        if !isRuntimeRunning(for: target), let notice {
+          importFailures.append(notice)
+        }
+      }
+      showImportedActivity?(target.id)
+    }
+  }
+
+  private func discardCopies(_ paths: [String]) {
+    for path in paths {
+      do {
+        try FileManager.default.removeItem(atPath: path)
+      } catch {
+        importFailures.append("无法清理多余的安装包副本。")
+      }
     }
   }
 
@@ -191,19 +263,6 @@ final class AppModel: ObservableObject {
     let artifacts: [ApkArtifact]
     let failures: [String]
     let launchFirst: Bool
-
-    var notice: String {
-      if failures.isEmpty {
-        return "已导入 \(artifacts.count) 个 APK 文件"
-      }
-      let firstFailure = failures.first ?? "无法解析该安装包。"
-      if artifacts.isEmpty {
-        return failures.count == 1
-          ? firstFailure
-          : "\(failures.count) 个文件未能导入：\(firstFailure)"
-      }
-      return "已导入 \(artifacts.count) 个 APK，\(failures.count) 个未能导入：\(firstFailure)"
-    }
   }
 
   private nonisolated static func importPackages(
@@ -245,6 +304,6 @@ final class AppModel: ObservableObject {
       in: .userDomainMask
     ).first
       ?? FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support", isDirectory: true)
+      .appendingPathComponent("Library/Application Support", isDirectory: true)
   }
 }

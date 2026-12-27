@@ -48,7 +48,7 @@ The packaging script builds both Release executables and assembles a local app b
 open dist/DroidNest.app
 ```
 
-After the app bundle is registered with Launch Services, opening an `.apk` from Finder or the Dock sends it to DroidNest. The app keeps imported APKs in `~/Library/Application Support/DroidNest/`, restores the catalog on launch, and exposes the installed applications through its menu bar item.
+When macOS routes an APK to DroidNest, the host imports it and requests an Activity window. Reopening the same APK requests its existing window and keeps the running session alive. When automatically opening a replacement APK, DroidNest starts it before retiring the old copy. A failed startup or diagnostic screen leaves the previous version installed. The app keeps imported APKs in `~/Library/Application Support/DroidNest/`, restores the catalog on launch, and exposes the installed applications through its menu bar item.
 
 `swift run DroidNest` finds `runtime/target/release/droidnest-runtime` or `runtime/target/debug/droidnest-runtime` relative to the executable or current directory and prefers the newer build. A packaged app can bundle the helper at `Contents/Helpers/droidnest-runtime`, or set `DROIDNEST_RUNTIME_PATH` explicitly. See [docs/runtime-protocol.md](docs/runtime-protocol.md) for the host-to-runtime protocol.
 

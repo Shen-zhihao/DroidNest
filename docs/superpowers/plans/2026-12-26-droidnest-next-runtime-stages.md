@@ -154,6 +154,7 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - Test: real APK runs for Airhand and the strongest locally available traditional View APK.
 
 - [x] Run Rust/Swift full suites, clippy, builds and temporary app-bundle packaging checks.
+- [x] Verify the macOS delegate callbacks with both sample APKs, including pending requests, duplicate opens, failed imports, same-package replacement and catalog reload.
 - [ ] Verify Launch Services file-open behavior in a real Finder/Dock session.
 - [x] Record package, version, ABI, target Activity, lifecycle, View tree, first unsupported operation and cleanup for Airhand.
 - [x] Make the script fail on error events, separate diagnostic View from rendered View, and expose `firstUnsupportedOperation` in its JSON result.

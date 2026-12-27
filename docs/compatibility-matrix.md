@@ -17,6 +17,12 @@ Two SDK-built APKs reached a rendered first frame. Airhand stopped during Applic
 - The separate Activity-only regression still exercises Airhand MainActivity and TvActivity up to `LE1/g;->b`, PC 141, opcode `0x62`. Those probes omit Application initialization and encounter the uninitialized `AirhandApp.m`. They provide no evidence of a working Airhand screen.
 - The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java sample has no native ABI entries. DroidNest does not load guest libraries.
 
+## macOS file-open checks
+
+A local Swift harness delivered the two signed sample APKs to `DroidNestAppDelegate` via the URL and filename callbacks before the handler was installed. Both requests reached separate sessions through the packaged helper. Reopening identical content preserved a session clipboard value. A missing input left the active session alone. A test copy with a valid sample manifest and no DEX failed its automatic update. The catalog, original session clipboard and both running sessions survived. Importing the other build of the same package retired the replaced session and copy. A fresh model loaded the two records from a temporary catalog and reopened the Java sample.
+
+These checks called the AppKit delegate directly. Actual Finder double-click routing and the system default application setting remain unverified.
+
 ## Reproduce
 
 Build the tracked samples with an Android SDK (platform 35), Gradle 8.11.1 and JDK 21. APKs, signing material and machine-specific paths stay outside version control. The verifier records the supplied APK path in its JSON.
