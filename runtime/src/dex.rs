@@ -1,5 +1,8 @@
 use std::fmt;
 
+mod static_values;
+pub(crate) use static_values::StaticValue;
+
 const HEADER_SIZE: usize = 0x70;
 const NO_INDEX: u32 = 0xffff_ffff;
 
@@ -152,10 +155,12 @@ impl DexFile {
                 })
             })
             .collect::<Result<Vec<_>, DexError>>()?;
-        let field_references = field_ids
+        let mut field_references = field_ids
             .iter()
             .map(|field| {
                 Ok(DexFieldReference {
+                    access_flags: None,
+                    initial_value: None,
                     declaring_class: type_descriptors
                         .get(usize::from(field.class_idx))
                         .cloned()
@@ -174,6 +179,7 @@ impl DexFile {
         let classes = read_classes(
             data,
             class_def_range,
+            &mut field_references,
             &type_descriptors,
             &method_ids,
             &strings,
@@ -211,6 +217,8 @@ impl DexFile {
                     work.push(parent);
                 }
                 work.extend(class.interfaces.iter().map(String::as_str));
+            } else if let Some(parent) = framework_superclass(name) {
+                work.push(parent);
             }
         }
         false
@@ -221,9 +229,50 @@ impl DexFile {
             .get(usize::try_from(method_index).ok()?)
     }
 
+    pub(crate) fn volatile_reference(&self, owner: &str, ty: &str, name: &str) -> Option<u32> {
+        if !ty.starts_with('L') && !ty.starts_with('[') {
+            return None;
+        }
+        let index = self.field_references.iter().position(|field| {
+            field.declaring_class == owner
+                && field.field_type == ty
+                && field.name == name
+                && field.access_flags.is_some_and(|flags| flags & 0x48 == 0x40)
+        })?;
+        u32::try_from(index).ok()
+    }
+
     pub fn field_reference(&self, field_index: u32) -> Option<&DexFieldReference> {
         self.field_references
             .get(usize::try_from(field_index).ok()?)
+    }
+
+    // A reference through a subclass can name a field declared on a parent.
+    // Use that declaration's index as the heap key, including for field updaters.
+    pub(crate) fn resolve_field(&self, index: u32) -> Option<(u32, &DexFieldReference)> {
+        let reference = self.field_reference(index)?;
+        if reference.access_flags.is_some() {
+            return Some((index, reference));
+        }
+        let mut class = self.find_class(&reference.declaring_class);
+        for _ in 0..64 {
+            let Some(child) = class else { break };
+            let Some(parent) = child
+                .superclass
+                .as_deref()
+                .and_then(|name| self.find_class(name))
+            else {
+                break;
+            };
+            for &idx in &parent.fields {
+                let field = self.field_reference(idx)?;
+                if field.name == reference.name && field.field_type == reference.field_type {
+                    return Some((idx, field));
+                }
+            }
+            class = Some(parent);
+        }
+        Some((index, reference))
     }
 
     pub fn string_at(&self, string_index: u32) -> Option<&str> {
@@ -239,6 +288,18 @@ impl DexFile {
     }
 }
 
+// Platform classes are normally absent from the APK's class definitions.
+fn framework_superclass(name: &str) -> Option<&'static str> {
+    match name {
+        "Landroid/app/Activity;" => Some("Landroid/view/ContextThemeWrapper;"),
+        "Landroid/app/Application;" | "Landroid/view/ContextThemeWrapper;" => {
+            Some("Landroid/content/ContextWrapper;")
+        }
+        "Landroid/content/ContextWrapper;" => Some("Landroid/content/Context;"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DexMethodReference {
     pub declaring_class: String,
@@ -249,6 +310,8 @@ pub struct DexMethodReference {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DexFieldReference {
+    pub access_flags: Option<u32>,
+    pub(crate) initial_value: Option<StaticValue>,
     pub declaring_class: String,
     pub name: String,
     pub field_type: String,
@@ -261,6 +324,7 @@ pub struct DexClass {
     pub interfaces: Vec<String>,
     pub access_flags: u32,
     pub methods: Vec<DexMethod>,
+    fields: Vec<u32>,
 }
 
 impl DexClass {
@@ -456,6 +520,7 @@ fn read_field_ids(
 fn read_classes(
     data: &[u8],
     range: std::ops::Range<usize>,
+    fields: &mut [DexFieldReference],
     type_descriptors: &[String],
     method_ids: &[MethodId],
     strings: &[String],
@@ -482,18 +547,37 @@ fn read_classes(
                     .ok_or_else(|| DexError::InvalidIndex("superclass descriptor".to_string()))?,
             )
         };
-        let methods = if class_data_off == 0 {
-            Vec::new()
-        } else {
-            read_class_methods(data, class_data_off, method_ids, strings, type_descriptors)?
-        };
-        classes.push(DexClass {
+        let mut class = DexClass {
             descriptor,
             superclass,
             interfaces: read_type_list(data, u32_at(data, offset + 12)?, type_descriptors)?,
             access_flags,
-            methods,
-        });
+            methods: Vec::new(),
+            fields: Vec::new(),
+        };
+        if class_data_off != 0 {
+            read_class_methods(
+                data,
+                class_data_off,
+                method_ids,
+                strings,
+                fields,
+                type_descriptors,
+                &mut class,
+            )?
+        }
+        let values = u32_at(data, offset + 28)?;
+        if values != 0 {
+            static_values::read(
+                data,
+                values,
+                &class.fields,
+                fields,
+                strings,
+                type_descriptors,
+            )?;
+        }
+        classes.push(class);
     }
     Ok(classes)
 }
@@ -503,22 +587,35 @@ fn read_class_methods(
     offset: u32,
     method_ids: &[MethodId],
     strings: &[String],
+    fields: &mut [DexFieldReference],
     type_descriptors: &[String],
-) -> Result<Vec<DexMethod>, DexError> {
+    class: &mut DexClass,
+) -> Result<(), DexError> {
     let mut cursor = usize_from_u32(offset)?;
     let static_fields_size = read_uleb128(data, &mut cursor)?;
     let instance_fields_size = read_uleb128(data, &mut cursor)?;
     let direct_methods_size = read_uleb128(data, &mut cursor)?;
     let virtual_methods_size = read_uleb128(data, &mut cursor)?;
-    let field_count = static_fields_size
-        .checked_add(instance_fields_size)
-        .ok_or(DexError::InvalidClassData)?;
-    for _ in 0..field_count {
-        let _ = read_uleb128(data, &mut cursor)?;
-        let _ = read_uleb128(data, &mut cursor)?;
+    for (is_static, count) in [(true, static_fields_size), (false, instance_fields_size)] {
+        let mut index = 0u32;
+        for _ in 0..count {
+            index = index
+                .checked_add(read_uleb128(data, &mut cursor)?)
+                .ok_or(DexError::InvalidClassData)?;
+            let field = fields
+                .get_mut(usize_from_u32(index)?)
+                .ok_or(DexError::InvalidClassData)?;
+            let flags = read_uleb128(data, &mut cursor)?;
+            if field.declaring_class != class.descriptor
+                || (flags & 8 != 0) != is_static
+                || field.access_flags.replace(flags).is_some()
+            {
+                return Err(DexError::InvalidClassData);
+            }
+            class.fields.push(index);
+        }
     }
 
-    let mut methods = Vec::new();
     let mut previous_index = 0u32;
     let method_count = direct_methods_size
         .checked_add(virtual_methods_size)
@@ -546,12 +643,15 @@ fn read_class_methods(
             .get(usize::from(method_id.class_idx))
             .cloned()
             .ok_or_else(|| DexError::InvalidIndex("class method owner".to_string()))?;
+        if declaring_class != class.descriptor {
+            return Err(DexError::InvalidClassData);
+        }
         let code = if code_offset == 0 {
             None
         } else {
             Some(read_code_item(data, code_offset)?)
         };
-        methods.push(DexMethod {
+        class.methods.push(DexMethod {
             method_index,
             declaring_class,
             name,
@@ -559,7 +659,7 @@ fn read_class_methods(
             code,
         });
     }
-    Ok(methods)
+    Ok(())
 }
 
 fn read_code_item(data: &[u8], offset: u32) -> Result<DexCode, DexError> {

@@ -6,16 +6,16 @@ The long-term goal is a Coherence-like experience. An Android app should launch 
 
 ## Current status
 
-The project is at the **minimal DEX execution and View rendering seam** stage. The native macOS shell imports APK files and the Rust runtime reads the APK archive, compiled `AndroidManifest.xml`, and the DEX containing the launcher. DroidNest displays the package name, version name, version code, native ABIs, and requested permissions. It can resolve a launch Activity, execute a small entry-method instruction subset, build basic Text, Button, Image, Column, Row, Scroll, and Spacer View nodes, and render them in a native macOS window.
+DroidNest can import APK files and render a first frame for selected apps. Its Rust interpreter reads the manifest and the DEX containing the launcher. It runs a limited Android Application startup sequence and follows Activity redirects. The macOS host displays the resulting View tree in an independent window.
 
-The [Kotlin Compose sample](samples/compose/) exercises an initial Column, Row, Spacer, Text and Button through the DEX interpreter. [Reproduction steps and observed APK results](docs/compatibility-matrix.md) distinguish a generated View tree from a compatibility diagnostic. Airhand 1.0.3 still requires Android Application startup.
+The [Kotlin Compose sample](samples/compose/) shows a preference value read during `Application.onCreate`. The [Java Views sample](samples/views/) reads shared application state through an Activity context and displays a TextView and Button. Both samples have been checked in macOS offscreen windows. Airhand 1.0.3 currently stops before its first Activity when it requests the Android native library `airhand_android`. See the [APK compatibility matrix](docs/compatibility-matrix.md) for reproduction steps and limitations.
 
 Only `.apk` files are accepted in this milestone. Split and bundle containers (`.apks`, `.apkm`, `.xapk`) are recognized by the runtime package-kind primitive but are not inspectable yet.
 
 The project deliberately separates the host interface from the Android runtime.
 
 - **SwiftUI and AppKit** provide native macOS windows, menus, file import, Dock integration, accessibility, and application lifecycle.
-- **Rust** will provide the APK package layer, Android runtime adapters, compatibility shims, and testable platform-independent logic.
+- **Rust** provides the APK package layer, Android runtime adapters, compatibility shims, and testable platform-independent logic.
 - **Metal and Skia** are the planned rendering seam for Android surfaces.
 
 This split keeps the host application lightweight by using macOS frameworks that are already present on the system. It also keeps the future runtime core suitable for reuse outside the macOS shell.
@@ -41,7 +41,7 @@ swift test
 swift run DroidNest
 ```
 
-To create an installable app bundle with APK file association and a bundled runtime helper:
+The packaging script builds both Release executables and assembles a local app bundle with APK file association. It refuses to overwrite an existing bundle.
 
 ```bash
 ./scripts/package-macos-app.sh

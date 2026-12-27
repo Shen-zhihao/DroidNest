@@ -25,10 +25,13 @@
 
 ## Milestone 3
 
-- [ ] Support Android resources and multiple Activities
+- [x] Run a bounded Application startup sequence and share in-memory preferences across Activity redirects
+- [x] Render the first frame of the SDK-built Java Views and Kotlin Compose samples
+- [ ] Support general Android resources and multiple Activities
 - [ ] Add JNI and selected `arm64-v8a` native libraries
 - [ ] Add app storage, clipboard, keyboard, mouse, and network
-- [ ] Publish an application compatibility matrix
+- [x] Record verified APK results in the [compatibility matrix](compatibility-matrix.md)
+- [ ] Dispatch button clicks into guest callbacks and validate the resulting View changes
 
 ## Explicit non-goals for the first release
 

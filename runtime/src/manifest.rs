@@ -13,6 +13,7 @@ pub(crate) struct ManifestInfo {
     pub version_name: Option<String>,
     pub permissions: Vec<String>,
     pub launch_activity: Option<String>,
+    pub application_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,16 @@ pub(crate) fn parse_manifest(data: &[u8]) -> Result<ManifestInfo, ManifestError>
         }
     }
 
+    let application_class = elements
+        .iter()
+        .find(|e| e.name == "application" && e.depth == manifest.depth + 1)
+        .and_then(|e| find_attribute(e, "name", Some(RESOURCE_ID_NAME)))
+        .map(|attr| {
+            attribute_string(attr)
+                .and_then(|raw| resolve_component_name(&package_name, &raw))
+                .ok_or_else(|| ManifestError::Invalid("invalid application class name".into()))
+        })
+        .transpose()?;
     let launch_activity = find_launch_activity(&elements, &package_name);
 
     Ok(ManifestInfo {
@@ -75,6 +86,7 @@ pub(crate) fn parse_manifest(data: &[u8]) -> Result<ManifestInfo, ManifestError>
         version_name,
         permissions,
         launch_activity,
+        application_class,
     })
 }
 

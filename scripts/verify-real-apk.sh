@@ -79,6 +79,9 @@ with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
     view_event = next((e for e in events if e.get("event") == "view"), None)
     kind, operation = classify((view_event or {}).get("view"))
     errors = [e for e in events if e.get("event") == "error"]
+    startup = next((e["error"]["startup"] for e in errors if e.get("error", {}).get("startup")), None)
+    if startup:
+        operation = startup.get("operation")
     lifecycle = (
         order == ["ready", "activity", "view"] + ["activity"] * 5 + ["stopped"]
         and states == ["created", "started", "resumed", "paused", "stopped", "destroyed"]
@@ -89,6 +92,8 @@ result = {
     "apk": apk,
     "inspection": inspect,
     "ready": ready is not None,
+    "applicationClass": data.get("applicationClass"),
+    "startupFailure": startup,
     "launchActivity": launch,
     "activeActivity": names[0] if names else None,
     "dexVersion": data.get("activity", {}).get("dexVersion"),

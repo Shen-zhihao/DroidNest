@@ -16,6 +16,8 @@ const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedActivity {
+    pub package_name: String,
+    pub application_class: String,
     pub class_name: String,
     pub dex_version: String,
     pub declared_method_count: u32,
@@ -253,6 +255,10 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
         .map(|code| code.instructions.len() as u32);
 
     Ok(LoadedActivity {
+        package_name: manifest.package_name,
+        application_class: manifest
+            .application_class
+            .unwrap_or_else(|| "android.app.Application".into()),
         class_name,
         dex_version,
         declared_method_count,

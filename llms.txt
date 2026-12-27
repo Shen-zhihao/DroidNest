@@ -30,6 +30,7 @@
 - `runtime/src/manifest.rs` resolves package fields, permissions, and the MAIN/LAUNCHER Activity.
 - `runtime/src/dex.rs` reads DEX headers, tables, class data, methods, and code items.
 - `runtime/src/interpreter.rs` runs the supported minimal DEX instruction subset.
+- `runtime/src/interpreter/application.rs` runs bounded Android Application startup before the launcher, including Context and in-memory SharedPreferences. See `samples/views/` for a Java View APK.
 - `runtime/src/interpreter/composition.rs` follows a restricted initial Compose pass. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
 - `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
 - `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.

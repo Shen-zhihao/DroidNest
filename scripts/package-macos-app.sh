@@ -4,18 +4,18 @@ set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 app_bundle="${1:-$project_root/dist/DroidNest.app}"
 
-if [[ -e "$app_bundle" ]]; then
+if [[ -e "$app_bundle" || -L "$app_bundle" ]]; then
   print -u2 "output already exists: $app_bundle"
   exit 1
 fi
 
 runtime_manifest="$project_root/runtime/Cargo.toml"
-runtime_binary="$project_root/runtime/target/release/droidnest-runtime"
-if [[ ! -x "$runtime_binary" ]]; then
-  cargo build --manifest-path "$runtime_manifest" --release
-fi
+runtime_target="${CARGO_TARGET_DIR:-$project_root/runtime/target}"
+runtime_binary="$runtime_target/release/droidnest-runtime"
+cargo build --manifest-path "$runtime_manifest" --locked --release --target-dir "$runtime_target" --bin droidnest-runtime
 
-swift_bin_dir="$(swift build --package-path "$project_root/macOS" --show-bin-path)"
+swift build --package-path "$project_root/macOS" --configuration release --product DroidNest
+swift_bin_dir="$(swift build --package-path "$project_root/macOS" --configuration release --show-bin-path)"
 swift_binary="$swift_bin_dir/DroidNest"
 if [[ ! -x "$swift_binary" ]]; then
   print -u2 "DroidNest executable was not produced at $swift_binary"

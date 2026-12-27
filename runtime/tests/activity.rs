@@ -396,3 +396,30 @@ fn rejects_integer_result_as_object_and_disjoint_wide_arguments() {
     );
     assert_eq!(result.unwrap_err().code(), "invalid_operand");
 }
+
+#[test]
+fn filled_arrays_validate_registers_and_feed_move_result_object() {
+    let mut dex =
+        droidnest_runtime::DexFile::parse(&support::build_minimal_dex("LTest;", "[I")).unwrap();
+    for opcode in [0x2024, 0x0225] {
+        let regs = if opcode == 0x2024 { 0x0010 } else { 0 };
+        let code = dex.classes[0].methods[1].code.as_mut().unwrap();
+        code.registers_size = 5;
+        code.instructions = vec![
+            0x2012, 0x3112, opcode, 1, regs, 0x020c, 0x2321, 0x3032, 3, 0xff, 0x1412, 0x0344,
+            0x0402, 0x3132, 3, 0xff, 0xe,
+        ];
+        interpret_activity_on_create(&dex, "Test").unwrap();
+    }
+    dex.classes[0].methods[1]
+        .code
+        .as_mut()
+        .unwrap()
+        .instructions[4] = 4;
+    assert_eq!(
+        interpret_activity_on_create(&dex, "Test")
+            .unwrap_err()
+            .code(),
+        "invalid_register"
+    );
+}

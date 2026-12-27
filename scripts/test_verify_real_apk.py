@@ -9,7 +9,7 @@ import unittest
 
 
 class VerifyApkTests(unittest.TestCase):
-    def verify(self, view, *, changed_class=False, failed=False):
+    def verify(self, view, *, changed_class=False, failed=False, startup=False):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             apk = directory / "test.apk"
@@ -33,6 +33,17 @@ class VerifyApkTests(unittest.TestCase):
                     events.append({"event": "view", "view": view})
             if failed:
                 events.append({"event": "error", "error": {"code": "execution_limit"}})
+            if startup:
+                data["applicationClass"] = "test.App"
+                error = {
+                    "code": "application_startup_failed",
+                    "startup": {
+                        "operation": "Ljava/lang/System;->loadLibrary",
+                        "cause": "native_library_unsupported",
+                        "phase": "onCreate",
+                    },
+                }
+                events = [events[0], {"event": "error", "error": error}]
             events.append({"event": "stopped"})
             result = subprocess.run(
                 [Path(__file__).with_name("verify-real-apk.sh").resolve(), apk],
@@ -51,6 +62,15 @@ class VerifyApkTests(unittest.TestCase):
             report = json.loads(result.stdout)
             self.assertTrue(report["cleanup"]["temporaryDirectoryRemoved"])
             return result.returncode, report
+
+    def test_startup_error_keeps_the_original_operation_without_activity_events(self):
+        code, report = self.verify(None, startup=True)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(report["applicationClass"], "test.App")
+        self.assertEqual(report["startupFailure"]["phase"], "onCreate")
+        self.assertEqual(report["firstUnsupportedOperation"], "Ljava/lang/System;->loadLibrary")
+        self.assertIsNone(report["activeActivity"])
+        self.assertFalse(report["lifecycleComplete"])
 
     def test_empty_tree_fails_acceptance(self):
         code, report = self.verify({"type": "empty"})

@@ -53,7 +53,7 @@ Failure (exit code `1` for inspection errors, `2` for invalid arguments):
 droidnest-runtime session <apk-path>
 ```
 
-The session command inspects the APK, selects the DEX containing the MAIN/LAUNCHER Activity class, emits one `ready` event, and keeps the runtime process alive until it receives a JSON line on stdin. The host then sends `start_activity`. The runtime follows a bounded chain of `Intent` and `startActivity` redirects, interprets the supported `onCreate` instruction subset, emits the Activity state `created`, emits one `view` event, and then emits `started` and `resumed`.
+The session inspects the APK, selects the DEX containing the MAIN/LAUNCHER Activity and emits `ready`. Neither `inspect` nor `ready` executes Application code. The first `start_activity` initializes the Application, runs the supported Activity entry path and follows up to four redirects, including redirects to the same class. A successful launch emits `created`, one `view`, `started` and `resumed`. The Activity can still have a diagnostic View.
 
 Ready event:
 
@@ -74,12 +74,30 @@ Ready event:
       "declaredMethodCount": 3,
       "onCreateCodeUnits": 12
     },
+    "applicationClass": "com.example.notes.NotesApp",
     "launchActivity": "com.example.notes.MainActivity"
   }
 }
 ```
 
-Activity event:
+### Application startup
+
+`ready.data.applicationClass` is the resolved manifest Application name, defaulting to `android.app.Application`. A custom class must extend Application and exist in the launcher DEX. The runtime initializes its class hierarchy, runs the no-argument constructor, attaches a base context and calls `onCreate()`. Activity redirects share the same Application, static fields and preference files. Each Activity gets its own base context.
+
+The compatibility profile returns `24` for `Build.VERSION.SDK_INT`. The supported `MODE_PRIVATE` SharedPreferences calls cover string, integer and boolean reads, defaults, `contains`, buffered edits, removal, clearing and `apply`. The data lives in memory for this launch. Durable `commit` and filesystem-backed preferences are unsupported. A limited single-thread executor can queue Runnable callbacks during initialization. They run cooperatively after `onCreate` returns, before the first Activity. This does not create Android threads.
+
+On startup failure the session emits an `error` with `error.startup`. There is no Activity or View event. Repeating `start_activity` returns the cached failure and `shutdown` emits `stopped`. Starting again after success returns `activity_already_started` while the Activity is resumed.
+
+```json
+{"event":"error","error":{"code":"application_startup_failed","message":"com.example.notes.NotesApp failed during onCreate at Ljava/lang/System;->loadLibrary (native_library_unsupported)","startup":{"className":"com.example.notes.NotesApp","phase":"onCreate","cause":"native_library_unsupported","operation":"Ljava/lang/System;->loadLibrary","library":"notes","method":"Lcom/example/notes/Native;-><clinit>","programCounter":9,"opcode":113,"depth":1}}}
+```
+
+- Top-level startup codes are `application_class_missing`, `execution_limit` and `application_startup_failed`. The nested `cause` preserves the specific failure. The Swift host maps a native library failure to a localized message.
+- `phase` identifies `resolve`, `classInitializer`, `<init>`, `attachBaseContext`, `onCreate` or `queuedTask`. `operation` identifies the blocked operation. `method` names the executing method when available. `programCounter` is a DEX code-unit offset, `opcode` is a number and `depth` includes suspended initializers. These location fields may be null when no instruction ran.
+- `library` is optional and restricted to short library identifiers supplied to `System.loadLibrary`. Paths passed to `System.load` are omitted. Neither call loads native code.
+
+### Activity events
+
 
 ```json
 {"event":"activity","activity":{"className":"com.example.notes.MainActivity","state":"resumed"}}
@@ -193,7 +211,7 @@ Stopped event:
 {"event":"stopped"}
 ```
 
-The session loads DEX metadata and code items into Rust data structures, interprets a small `onCreate` instruction subset, builds a serializable View tree, and simulates the Activity lifecycle. The supported subset includes register moves such as `move-object/from16`, constants, `const-class`, object allocation placeholders, casts, static field placeholders, range and non-range invokes, and simple branches. The View bridge creates Text, Button, Image, Column, Row, Scroll, and Spacer nodes. `ViewGroup.addView` appends children to Column and Row nodes, and `Activity.setContentView` assigns the root. Invalid or unsupported instructions produce an `error` event and leave the session running.
+The session loads DEX metadata and code items into Rust data structures, interprets a small `onCreate` instruction subset, builds a serializable View tree, and simulates the Activity lifecycle. The supported subset includes register moves such as `move-object/from16`, constants, `const-class`, object allocation placeholders, casts, static field values, filled arrays, range and non-range invokes, and simple branches. The View bridge creates Text, Button, Image, Column, Row, Scroll, and Spacer nodes. `ViewGroup.addView` appends children to Column and Row nodes, and `Activity.setContentView` assigns the root. Invalid or unsupported instructions produce an `error` event and leave the session running.
 
 Session-only error codes are `unsupported_command` for an unknown JSON command, `invalid_request` for malformed JSON, `input_error` when stdin cannot be read, `launch_activity_missing` when the manifest has no Activity, `dex_missing` when `classes.dex` is absent, `dex_too_large` when the DEX search exceeds 256 MiB, `dex_unreadable` when the entry cannot be read, `dex_invalid` when the DEX structure is invalid, `activity_class_missing` when the manifest class is absent from the searched DEX files, `unsupported_opcode` for an instruction outside the subset, `unsupported_method` for an unknown bridge target, `view_missing` when `onCreate` produces no root View, `invalid_clipboard_request` and `invalid_clipboard_operation` for malformed clipboard commands, `invalid_storage_request` for malformed storage commands, `storage_unavailable` when no storage root was supplied, `storage_path_traversal` for a path outside the root, and `storage_io_error` for a filesystem failure. These events do not use the `ok` response envelope.
 
@@ -229,9 +247,9 @@ Session-only error codes are `unsupported_command` for an unknown JSON command, 
 - The APK is opened read-only as a ZIP archive. Inspection reads ZIP entry names and `AndroidManifest.xml`. The session searches consecutive `classes.dex`, `classes2.dex`, … entries until it finds the launcher, subject to a combined 256 MiB decompressed DEX limit. All method, field and type indices stay local to that file.
 - `AndroidManifest.xml` is parsed as Android binary XML: chunks, string pool (UTF-8 or UTF-16), resource map, start elements, and typed attributes. Attribute names can be resolved through the resource map when the string is empty.
 - The session reads resource strings and a small compiled layout subset. Native libraries and arbitrary APK files are never extracted or loaded as native code.
-- One Activity execution shares a 100,000-instruction budget across nested calls. Calls are limited to eight levels below the entry. A depth or step limit emits an `execution_limit` error event. Other nested failures end the pass and preserve the failing operation, program counter and opcode in the compatibility diagnostic. Invalid numeric operands and integer division by zero use `invalid_operand` and `division_by_zero` at the entry point.
+- One launch shares a 100,000-instruction budget across startup, queued tasks, nested calls and redirects. Ordinary calls are limited to eight levels below an entry. Implicit class initialization shares a twelve-frame total limit with suspended calls. A depth or step limit emits an `execution_limit` error event. Other nested failures end the pass and preserve the failing operation, program counter and opcode in the compatibility diagnostic. Invalid numeric operands and integer division by zero use `invalid_operand` and `division_by_zero` at the entry point.
 - The Compose adapter follows executed content callbacks, matched measure policies and node boundaries. It can decode a narrow subset of initial Column, Row, Spacer, Text and single-text Button content into the existing View JSON. A detached ComposeView cannot become the Activity root. Unsupported or unbalanced content yields a diagnostic. Input acknowledgements remain transport-only.
-- Cross-DEX linking, full class initialization, Application startup, generalized snapshots and recomposition are deferred. Android dp values are approximated as host points.
+- Cross-DEX linking, general class initialization outside the supported startup path, generalized snapshots and recomposition are deferred. Android dp values are approximated as host points.
 - All chunk sizes and offsets are bounds-checked. Truncated or malformed manifests return `manifest_invalid` instead of panicking.
 
 ## Host discovery

@@ -19,18 +19,19 @@ Exit codes are `0` for success, `1` for inspection failures, and `2` for invalid
 
 The inspector reads ZIP central-directory names and `AndroidManifest.xml` only. It parses Android binary XML (UTF-8 and UTF-16 string pools, resource maps, elements, and typed attributes) and caps manifest reads at 8 MiB. It does not extract files, load DEX code, or resolve `resources.arsc`.
 
-The `session` command uses the same read-only inspection, prints a `ready` event, and keeps the process alive. Send `{"command":"shutdown"}` followed by a newline to stop it. When the APK has a launchable Activity and a supported launcher DEX, the session reads its entry method and builds the supported basic View tree.
+The `session` command inspects the APK, loads the launcher's DEX and emits `ready`. Send `{"command":"start_activity"}` to execute the supported Application and Activity startup sequence. The helper emits `created`, a View snapshot, `started` and `resumed` on success. An Application failure emits a structured `error.startup` before any Activity event. Send `{"command":"shutdown"}` followed by a newline to end the session.
 
-When the APK has a launchable Activity and a supported launcher DEX, the session reads the DEX header, class definitions, method tables, and code items for the launch class. The minimal interpreter supports register moves including `move-object/from16`, constant and type instructions, static field placeholders, object allocation and casts, range and non-range invokes, simple branches, return instructions, and a bounded `Intent.startActivity` redirect chain. Its View bridge creates Text, Button, Image, Column, Row, Scroll, and Spacer nodes, appends children through `ViewGroup.addView`, and assigns the root through `Activity.setContentView`. `start_activity` emits `created`, a View snapshot, `started`, and `resumed`, while `stop_activity` emits `paused`, `stopped`, and `destroyed`.
+Use `launch_apk` for a launch with Application initialization, shared state and bounded redirects. The lower-level `interpret_activity_on_create` functions run an Activity in isolation for focused tests. See the [APK compatibility matrix](../docs/compatibility-matrix.md) for runnable Java Views and Kotlin Compose samples and the current native library boundary.
 
 ## Modules
 
 - `src/apk.rs` opens the APK, collects native ABIs from `lib/<abi>/*.so`, reads the manifest entry, and builds `ApkInfo`.
 - `src/axml.rs` validates and parses the binary XML chunk format.
-- `src/manifest.rs` extracts package name, version name, version code, requested permissions, and a launchable Activity.
+- `src/manifest.rs` extracts package name, version name, version code, requested permissions, the Application class and a launchable Activity.
 - `src/dex.rs` reads the DEX header, string/type/method tables, class data, and code items.
 - `src/activity.rs` resolves a launchable Activity, loads its class metadata, and owns the minimal lifecycle state machine.
 - `src/interpreter.rs` executes the supported DEX instruction subset and calls the basic View bridge.
+- `src/interpreter/application.rs` initializes one Application, its context and in-memory preference files before the first Activity.
 - `src/interpreter/composition.rs` binds content callbacks and Compose operations to the initial View tree. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
 - `src/view.rs` defines the serializable basic View model.
 - `src/protocol.rs` defines the JSON response and session event envelopes.

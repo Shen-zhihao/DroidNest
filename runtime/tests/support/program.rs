@@ -22,7 +22,8 @@ pub fn with_metadata(
     literals: &[&str],
     methods: &[Method<'_>],
     interfaces: &[(u16, u16)],
-    fields: &[(u16, u16, &str)],
+    // None is a symbolic reference. Some(flags) declares the field in class_data.
+    fields: &[(u16, u16, &str, Option<u32>)],
 ) -> Vec<u8> {
     let mut strings = types.to_vec();
     strings.extend(literals);
@@ -79,7 +80,7 @@ pub fn with_metadata(
     for i in 0..types.len() {
         write_u32_at(&mut dex, types_at + i * 4, i as u32);
     }
-    for (i, &(owner, ty, _)) in fields.iter().enumerate() {
+    for (i, &(owner, ty, _, _)) in fields.iter().enumerate() {
         write_u32_at(
             &mut dex,
             fields_at + i * 8,
@@ -137,7 +138,20 @@ pub fn with_metadata(
             .enumerate()
             .filter(|(_, m)| m.owner == owner && !m.body.is_empty())
             .collect::<Vec<_>>();
-        dex.extend_from_slice(&[0, 0]);
+        let field_groups = [true, false].map(|is_static| {
+            fields
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (ty, _, _, flags))| {
+                    flags
+                        .filter(|f| *ty == owner && (*f & 8 != 0) == is_static)
+                        .map(|f| (idx, f))
+                })
+                .collect::<Vec<_>>()
+        });
+        for fields in &field_groups {
+            append_uleb128(&mut dex, fields.len() as u32);
+        }
         for direct in [true, false] {
             append_uleb128(
                 &mut dex,
@@ -146,6 +160,14 @@ pub fn with_metadata(
                     .filter(|(_, m)| (m.flags & 8 != 0 || m.name == "<init>") == direct)
                     .count() as u32,
             );
+        }
+        for group in field_groups {
+            let mut last = 0;
+            for (index, flags) in group {
+                append_uleb128(&mut dex, (index - last) as u32);
+                append_uleb128(&mut dex, flags);
+                last = index;
+            }
         }
         for direct in [true, false] {
             let mut last = 0;

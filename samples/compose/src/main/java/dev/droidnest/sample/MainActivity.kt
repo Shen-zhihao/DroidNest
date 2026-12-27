@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
                 Text("Compose sample")
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Status")
+                    Text((application as SampleApplication).status)
                     Button(onClick = {}) { Text("Continue") }
                 }
             }

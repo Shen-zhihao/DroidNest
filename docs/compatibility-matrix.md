@@ -1,35 +1,42 @@
 # APK Compatibility Matrix
 
-The verifier checks the runtime's JSON output. The macOS column records separate host checks. Both APKs below completed the simulated Activity lifecycle, emitted no error events, exited normally and passed temporary directory cleanup.
+Two SDK-built APKs reached a rendered first frame. Airhand stopped during Application initialization. All three APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
 
-| APK | Package / version | Launcher and active Activity | DEX | Runtime View | macOS |
+| APK | Package / version | Launcher | DEX containing Application and Activity | Session result | macOS host |
 | --- | --- | --- | --- | --- | --- |
-| [Compose sample](../samples/compose) | `dev.droidnest.sample` / `1.0` | `dev.droidnest.sample.MainActivity` | `037`, launcher in `classes3.dex` in the tested build | Column with title, Spacer and Row containing text and a labeled Button | Swift import, runtime session and offscreen ActivityWindowView checked at 420 × 560 points |
-| Airhand release | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | Diagnostic during theme setup | App interface unavailable |
+| [Kotlin Compose](../samples/compose) | `dev.droidnest.sample` / `1.0` | `dev.droidnest.sample.MainActivity` | `037`, `classes3.dex` | `rendered`, title, Spacer, Row with `Ready` and `Continue` | Verified in an offscreen Activity window |
+| [Java Views](../samples/views) | `dev.droidnest.views` / `1.0` | `dev.droidnest.views.MainActivity` | `037`, `classes2.dex` | `rendered`, vertical LinearLayout with package name and `Continue` | Verified in a second offscreen Activity window |
+| Airhand release | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | `application_startup_failed`, no active Activity or View | Reported an unsupported Android native library and released the session |
 
-## What the two runs demonstrate
+## What ran
 
-- The Kotlin sample uses the Compose compiler and Material 3. Its inline layout calls yield 20 dp padding, 12 dp column spacing, a 4 dp spacer and 8 dp row spacing. The button label comes from its content callback. Click dispatch into the APK remains unsupported.
-- Airhand now stays in MainActivity under the desktop profile. The interpreter uses the device check's returned boolean. A separate interpreter test starts `app.airhand.android.ui.tv.TvActivity` directly. Both paths enter the captured content lambda and stop in `LE1/g;->b` (FdProductTheme) at PC 141, opcode `0x62`. Reading `Lapp/airhand/android/AirhandApp;->m` needs the Application instance normally initialized in `Application.onCreate`. No login screen or application services were verified.
-- The former `LM/p;->f0` execution limit occurred in a descending loop. A regression test now exercises the signed decrement and a separate infinite loop still trips the limit. The initial composition bridge handles a restricted restart protocol without running a full slot table or recomposition engine.
-- The tested sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The runtime does not load native libraries.
+- Both samples use a manifest-declared `SampleApplication` in their own package. Both completed `created → view → started → resumed → paused → stopped → destroyed` with the launcher as the active Activity and no errors or unsupported operations. The previous Compose build without a custom Application also rendered successfully.
+- The Kotlin sample writes `Ready` to an in-memory preference, reads it back into the Application instance and displays that field through a Compose content callback. The measured tree has 20 dp padding, 12 dp column spacing, a 4 dp spacer and 8 dp row spacing. The button label comes from its content callback.
+- The Java sample reads the package name and ready flag through the Activity base context. The button label checks Application identity and the separation of the two base contexts. Two independent 420 × 560 point AppKit windows rendered through Swift import, the packaged helper and `ActivityWindowView`. Stopping the Java session preserved the Compose session.
+- Airhand SHA-256 `22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c` reached `app.airhand.android.AirhandApp.onCreate`. Its call to `Native.init` triggers `Lapp/airhand/android/core/Native;-><clinit>`. PC 9, opcode `0x71` invokes `Ljava/lang/System;->loadLibrary` for `airhand_android`. The APK contains `libairhand_android.so` for both listed ABIs. The runtime reports `native_library_unsupported` before any Activity, with `ready → error → stopped`. The helper exits 0 and the verifier exits 1 as expected for a blocked launch.
+- The separate Activity-only regression still exercises Airhand MainActivity and TvActivity up to `LE1/g;->b`, PC 141, opcode `0x62`. Those probes omit Application initialization and encounter the uninitialized `AirhandApp.m`. They provide no evidence of a working Airhand screen.
+- The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java sample has no native ABI entries. DroidNest does not load guest libraries.
 
 ## Reproduce
 
-From the repository root, build the sample with a local Android SDK (platform 35), Gradle 8.11.1 and JDK 21. Its source and Gradle configuration are tracked. APKs, caches and signing material stay outside version control.
+Build the tracked samples with an Android SDK (platform 35), Gradle 8.11.1 and JDK 21. APKs, signing material and machine-specific paths stay outside version control. The verifier records the supplied APK path in its JSON.
 
 ```bash
 gradle --no-daemon -p samples/compose assembleDebug
+gradle --no-daemon -p samples/views assembleDebug
 export DROIDNEST_COMPOSE_APK="$PWD/samples/compose/build/outputs/apk/debug/sample-debug.apk"
+export DROIDNEST_VIEWS_APK="$PWD/samples/views/build/outputs/apk/debug/views-debug.apk"
 export DROIDNEST_AIRHAND_APK=/absolute/path/to/Airhand-1.0.3-release.apk
-cargo test --manifest-path runtime/Cargo.toml -- --include-ignored
+cargo test --locked --manifest-path runtime/Cargo.toml -- --include-ignored
 python3 -B scripts/test_verify_real_apk.py
 ./scripts/verify-real-apk.sh "$DROIDNEST_COMPOSE_APK"
+./scripts/verify-real-apk.sh "$DROIDNEST_VIEWS_APK"
+# Expected exit 1 until the native library dependency is supported.
 ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
 ```
 
-Use `cargo test --manifest-path runtime/Cargo.toml` for self-contained tests. The explicitly ignored tests require local APKs. The verifier builds a fresh temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to the exact executable to test. The JSON records the input path, identities, ordered states, View and cleanup. `viewKind: diagnostic` can pass the lifecycle check. A standalone Spacer yields `viewKind: layoutOnly`. Require `viewKind: rendered` and check the expected controls for a View acceptance test.
+Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. A diagnostic View can pass the lifecycle check. Require `viewKind: rendered` and compare the expected controls for a first-frame check. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
 
 ## Limits
 
-There is no general cross-DEX linking, ART, split APK loading, Android system image or full Compose state engine. Per-session clipboard, storage and input transport tests do not establish in-app interaction. Finder defaults, keyboard focus, network, audio, camera and background behavior were outside these runs.
+The launcher and custom Application must live in the same DEX. There is no ART, general cross-DEX linking, split APK loading, Android system image, JNI execution or full Compose state engine. Preferences last for one launch. Click and keyboard acknowledgements cover transport only. These checks did not exercise Finder defaults, live keyboard focus, network, audio, camera or background services.

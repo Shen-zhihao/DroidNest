@@ -38,6 +38,14 @@ public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
         return "classes.dex 格式无效，无法加载。"
       case "activity_class_missing":
         return "启动 Activity 不在 classes.dex 中。"
+      case "application_class_missing":
+        return "安装包的应用入口不在当前可加载的代码中。"
+      case "application_startup_failed":
+        return "应用初始化失败，暂时无法打开。"
+      case "native_library_unsupported":
+        return "此应用依赖当前版本无法运行的 Android 原生库。"
+      case "execution_limit":
+        return "应用启动超过了当前运行时的执行限制。"
       case "activity_not_running":
         return "Activity 当前没有运行。"
       case "unsupported_opcode", "unsupported_method", "invalid_view_argument", "view_missing":
@@ -208,7 +216,8 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
         height: try container.decodeIfPresent(UInt32.self, forKey: .height) ?? 0
       )
     case "layout":
-      let params = try container.nestedContainer(keyedBy: LayoutParamsCodingKeys.self, forKey: .params)
+      let params = try container.nestedContainer(
+        keyedBy: LayoutParamsCodingKeys.self, forKey: .params)
       self = .layout(
         child: try container.decode(RuntimeViewNode.self, forKey: .child),
         width: try params.decode(RuntimeLayoutDimension.self, forKey: .width),
@@ -415,7 +424,8 @@ public final class RustRuntimeSession {
           state == expectedState
         else {
           if activityEvent.event == "error" {
-            throw RustRuntimeSessionError.rejected(code: activityEvent.error?.code ?? "unknown")
+            throw RustRuntimeSessionError.rejected(
+              code: activityEvent.error?.launchCode ?? "unknown")
           }
           throw RustRuntimeSessionError.invalidResponse
         }
@@ -432,7 +442,8 @@ public final class RustRuntimeSession {
       guard let rootView = activityView else {
         throw RustRuntimeSessionError.invalidResponse
       }
-      let resolvedActiveActivityClassName = activeActivityClassName ?? sessionData.activity.className
+      let resolvedActiveActivityClassName =
+        activeActivityClassName ?? sessionData.activity.className
       let activityInfo = RuntimeActivityInfo(
         className: resolvedActiveActivityClassName,
         dexVersion: sessionData.activity.dexVersion,
@@ -708,5 +719,17 @@ private struct RuntimeActivityStateEnvelope: Decodable {
 }
 
 private struct RuntimeSessionErrorEnvelope: Decodable {
+  struct Startup: Decodable {
+    let cause: String
+  }
+
   let code: String
+  let startup: Startup?
+
+  var launchCode: String {
+    if code == "application_startup_failed", startup?.cause == "native_library_unsupported" {
+      return "native_library_unsupported"
+    }
+    return code
+  }
 }

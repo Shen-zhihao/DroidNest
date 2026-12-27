@@ -7,8 +7,8 @@ use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
 };
 use droidnest_runtime::{
-    ActivityLifecycle, ActivityState, RuntimeServiceState, inspect_apk,
-    interpret_activity_on_create_with_resources, load_apk_activity,
+    ActivityLifecycle, ActivityState, RuntimeServiceState, inspect_apk, launch_apk,
+    load_apk_activity,
 };
 
 const USAGE: &str = "\
@@ -102,14 +102,14 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
         }
     };
     let activity_class_name = loaded_activity.class_name.clone();
-    let activity_dex = loaded_activity.dex;
-    let activity_resources = loaded_activity.resources;
+    let mut launch_failure: Option<RuntimeSessionEvent> = None;
     let mut lifecycle = ActivityLifecycle::new(activity_class_name.clone());
     let session_data = RuntimeSessionData {
         package: info,
+        application_class: loaded_activity.application_class.clone(),
         activity: RuntimeActivityInfo {
-            class_name: loaded_activity.class_name,
-            dex_version: loaded_activity.dex_version,
+            class_name: loaded_activity.class_name.clone(),
+            dex_version: loaded_activity.dex_version.clone(),
             declared_method_count: loaded_activity.declared_method_count,
             on_create_code_units: loaded_activity.on_create_code_units,
         },
@@ -128,14 +128,14 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
         line.clear();
         match input.read_line(&mut line) {
             Ok(0) => {
-                if !emit_activity_states(&mut lifecycle) {
+                if launch_failure.is_none() && !emit_activity_states(&mut lifecycle) {
                     return ExitCode::from(2);
                 }
                 return print_session_event(RuntimeSessionEvent::stopped(), 0);
             }
             Ok(_) => match serde_json::from_str::<RuntimeCommand>(line.trim()) {
                 Ok(command) if command.command == "shutdown" => {
-                    if !emit_activity_states(&mut lifecycle) {
+                    if launch_failure.is_none() && !emit_activity_states(&mut lifecycle) {
                         return ExitCode::from(2);
                     }
                     return print_session_event(RuntimeSessionEvent::stopped(), 0);
@@ -290,56 +290,36 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
                     }
                 }
                 Ok(command) if command.command == "start_activity" => {
-                    let mut active_activity_class = activity_class_name.clone();
-                    let mut execution = match interpret_activity_on_create_with_resources(
-                        &activity_dex,
-                        &active_activity_class,
-                        activity_resources.as_ref(),
-                    ) {
-                        Ok(execution) => execution,
+                    if let Some(failure) = &launch_failure {
+                        if print_session_event(failure.clone(), 0) != ExitCode::SUCCESS {
+                            return ExitCode::from(2);
+                        }
+                        continue;
+                    }
+                    // Check before interpreting: a duplicate request must not re-run Application.
+                    if lifecycle.state() != ActivityState::Loaded {
+                        let error =
+                            droidnest_runtime::ActivityLifecycleError::StartFrom(lifecycle.state());
+                        if print_session_event(
+                            RuntimeSessionEvent::failure(error.code(), error.to_string()),
+                            0,
+                        ) != ExitCode::SUCCESS
+                        {
+                            return ExitCode::from(2);
+                        }
+                        continue;
+                    }
+                    let (active_activity_class, execution) = match launch_apk(&loaded_activity) {
+                        Ok(result) => result,
                         Err(error) => {
-                            if print_session_event(
-                                RuntimeSessionEvent::failure(error.code(), error.to_string()),
-                                0,
-                            ) != ExitCode::SUCCESS
-                            {
+                            let event = RuntimeSessionEvent::launch_failure(error);
+                            launch_failure = Some(event.clone());
+                            if print_session_event(event, 0) != ExitCode::SUCCESS {
                                 return ExitCode::from(2);
                             }
                             continue;
                         }
                     };
-                    let mut redirect_failed = false;
-                    for _ in 0..4 {
-                        let Some(next_activity_class) = execution.next_activity_class.clone()
-                        else {
-                            break;
-                        };
-                        if next_activity_class == active_activity_class {
-                            break;
-                        }
-                        active_activity_class = next_activity_class;
-                        execution = match interpret_activity_on_create_with_resources(
-                            &activity_dex,
-                            &active_activity_class,
-                            activity_resources.as_ref(),
-                        ) {
-                            Ok(execution) => execution,
-                            Err(error) => {
-                                if print_session_event(
-                                    RuntimeSessionEvent::failure(error.code(), error.to_string()),
-                                    0,
-                                ) != ExitCode::SUCCESS
-                                {
-                                    return ExitCode::from(2);
-                                }
-                                redirect_failed = true;
-                                break;
-                            }
-                        };
-                    }
-                    if redirect_failed {
-                        continue;
-                    }
                     match lifecycle.start() {
                         Ok(states) => {
                             lifecycle.set_class_name(active_activity_class);

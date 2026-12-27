@@ -6,6 +6,8 @@ use crate::{ApkInfo, BasicView};
 pub struct RuntimeErrorPayload {
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<crate::ApplicationFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,8 @@ pub struct RuntimeActivityInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSessionData {
+    #[serde(rename = "applicationClass")]
+    pub application_class: String,
     pub package: ApkInfo,
     pub activity: RuntimeActivityInfo,
     #[serde(rename = "launchActivity")]
@@ -192,11 +196,22 @@ impl RuntimeSessionEvent {
             error: Some(RuntimeErrorPayload {
                 code: code.into(),
                 message: message.into(),
+                startup: None,
             }),
             ack: None,
             clipboard: None,
             storage: None,
         }
+    }
+
+    pub fn launch_failure(error: crate::InterpreterError) -> Self {
+        let mut event = Self::failure(error.code(), error.to_string());
+        if let (Some(payload), crate::InterpreterError::Startup(failure)) =
+            (&mut event.error, error)
+        {
+            payload.startup = Some(*failure);
+        }
+        event
     }
 
     pub fn ack(request_id: impl Into<String>, kind: impl Into<String>) -> Self {
@@ -277,6 +292,7 @@ impl RuntimeResponse {
             error: Some(RuntimeErrorPayload {
                 code: code.into(),
                 message: message.into(),
+                startup: None,
             }),
         }
     }

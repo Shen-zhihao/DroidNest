@@ -6,11 +6,38 @@ import Testing
 @MainActor
 struct RustRuntimeSessionTests {
   @Test
+  func nativeLibraryFailureStopsBeforeActivityAndUsesAFriendlyMessage() throws {
+    let directory = try TemporaryDirectory()
+    let runtimeURL = try directory.writeExecutable(
+      "runtime",
+      script: """
+        #!/bin/sh
+        echo '{"event":"ready","data":{"package":{"packageName":"test.app","abis":[],"permissions":[]},"activity":{"className":"test.Main","dexVersion":"037","declaredMethodCount":1},"applicationClass":"test.App"}}'
+        read -r command
+        echo '{"event":"error","error":{"code":"application_startup_failed","startup":{"cause":"native_library_unsupported","phase":"onCreate","operation":"Ljava/lang/System;->loadLibrary"}}}'
+        """
+    )
+    let session = RustRuntimeSession(runtimeURL: runtimeURL)
+    defer { session.stop() }
+    do {
+      _ = try session.start(apkURL: directory.url.appendingPathComponent("sample.apk"))
+      Issue.record("Expected a startup failure")
+    } catch let error as RustRuntimeSessionError {
+      #expect(error.localizedDescription.contains("原生库"))
+      #expect(!error.localizedDescription.contains("loadLibrary"))
+    }
+    #expect(!session.isRunning)
+    #expect(session.activityView == nil)
+    #expect(session.activityState == nil)
+  }
+
+  @Test
   func decodesLayoutViewAndKeepsLegacyTextView() throws {
     let layout = try JSONDecoder().decode(
       RuntimeViewNode.self,
       from: Data(
-        #"{"type":"layout","child":{"type":"text","text":"Layout"},"params":{"width":{"kind":"dp","value":16},"height":{"kind":"matchParent"},"padding":4}}"#.utf8
+        #"{"type":"layout","child":{"type":"text","text":"Layout"},"params":{"width":{"kind":"dp","value":16},"height":{"kind":"matchParent"},"padding":4}}"#
+          .utf8
       )
     )
     #expect(

@@ -34,7 +34,7 @@
 - [x] DEX header、Manifest、Activity 重定向、常用寄存器指令和基础标准 View 桥接。
 - [x] `resources.arsc` 基础字符串、编译版 AXML 布局膨胀和资源布局加载。
 - [x] Compose 基础 ViewBuilder、诊断 View 和多 APK session coordinator。
-- [x] Airhand 已进入真实目标 `TvActivity` 的 `created → view → started → resumed`，宿主已区分启动类和当前类。最新验证按桌面设备配置进入 MainActivity，电视入口单独回归。
+- [x] Airhand 已进入真实目标 `TvActivity` 的 `created → view → started → resumed`，宿主已区分启动类和当前类。该记录来自早期 Activity 单独验证。完整启动的当前阻塞点见下文。
 
 ### Stage 1: Make DEX execution typed and bounded
 
@@ -110,7 +110,14 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [x] Verify Airhand emits a precise diagnostic containing the blocking method.
 - [x] Commit with `runtime：接入 Compose 基础控件桥接`.
 
-The [sample and Airhand evidence](../../compatibility-matrix.md) cover the first composition pass. The next dependency is Application creation and initialization before Activity startup, including a clear boundary when a required Android service is unavailable.
+### Application initialization and first-frame verification
+
+- [x] Resolve the manifest Application, run class initialization, the constructor, `attachBaseContext` and `onCreate` before the Activity, and share one bounded execution across redirects.
+- [x] Resolve DEX field declarations and static values. Preserve guest overrides, class initialization order and distinct Activity base contexts.
+- [x] Validate in-memory SharedPreferences and simple queued tasks. Confirm that Kotlin Compose and Java Views render application-provided values through the packaged helper.
+- [x] Record the [Airhand startup failure](../../compatibility-matrix.md) at `Native.<clinit>` calling `System.loadLibrary("airhand_android")`. It blocks before Activity creation. Keep Activity-only probes separate.
+- [ ] Implement verified guest button callbacks and a View refresh in the Java sample. Keep unsupported input explicitly unhandled.
+- [ ] Assess the Android JNI dependencies required by Airhand before attempting native execution. Keep unsupported native calls as launch failures.
 
 ### Stage 4: Basic input and per-window services
 
@@ -157,7 +164,7 @@ The [sample and Airhand evidence](../../compatibility-matrix.md) cover the first
 ## Final Gate
 
 - [ ] Finder/Dock/dnd/menu bar import and restart persistence pass.
-- [ ] At least one traditional APK renders a real basic View tree.
-- [x] Airhand reaches a Compose bridge result with either basic controls or a precise first blocker.
+- [x] At least one traditional APK renders a real basic View tree. The SDK-built Java sample displays a TextView and Button.
+- [x] Full Airhand launch reports the first startup blocker. Activity-only tests continue to check the Compose path.
 - [x] Input and clipboard transport behavior is scoped per session.
 - [x] Compatibility matrix and release package checks are current.

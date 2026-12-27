@@ -1,3 +1,5 @@
+mod application;
+pub use application::{ApplicationFailure, launch_apk};
 mod composition;
 mod numeric;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +111,11 @@ pub enum InterpreterError {
         opcode: u8,
     },
     ApplicationUnavailable(String),
+    NativeLibrary {
+        operation: String,
+        library: Option<String>,
+    },
+    Startup(Box<ApplicationFailure>),
     InvalidViewArgument,
     ViewMissing,
 }
@@ -126,6 +133,12 @@ impl InterpreterError {
             Self::ExecutionLimit => "execution_limit",
             Self::UnsupportedOpcode { .. } => "unsupported_opcode",
             Self::UnsupportedMethod { .. } => "unsupported_method",
+            Self::Startup(failure) => match failure.cause.as_str() {
+                "execution_limit" => "execution_limit",
+                "application_class_missing" => "application_class_missing",
+                _ => "application_startup_failed",
+            },
+            Self::NativeLibrary { .. } => "native_library_unsupported",
             Self::ApplicationUnavailable(_) => "application_unavailable",
             Self::InvalidViewArgument => "invalid_view_argument",
             Self::ViewMissing => "view_missing",
@@ -175,6 +188,15 @@ impl fmt::Display for InterpreterError {
                 formatter,
                 "method {class_name}->{method_name} from opcode 0x{opcode:02x} is not supported by the minimal runtime"
             ),
+            Self::Startup(failure) => write!(
+                formatter,
+                "{} failed during {} at {} ({})",
+                failure.class_name, failure.phase, failure.operation, failure.cause
+            ),
+            Self::NativeLibrary { operation, .. } => write!(
+                formatter,
+                "native library loading is unavailable at {operation}"
+            ),
             Self::ApplicationUnavailable(field) => {
                 write!(formatter, "Application.onCreate 尚未初始化 {field}")
             }
@@ -202,6 +224,10 @@ enum RegisterValue {
     DecorView,
     BoxedInt(i32),
     BoxedBoolean(bool),
+    Preferences(String),
+    PreferenceEditor(usize),
+    FieldUpdater(u32),
+    Locale(String),
     EmptySlot,
     Policy(crate::compose::Container, u32),
     Spacing(u32),
@@ -231,10 +257,27 @@ pub fn interpret_activity_on_create_with_resources(
     activity_class_name: &str,
     resources: Option<&RuntimeResources>,
 ) -> Result<ActivityExecution, InterpreterError> {
+    let mut state = Execution::default();
+    run_activity(dex, activity_class_name, resources, &mut state)
+}
+
+fn run_activity(
+    dex: &DexFile,
+    activity_class_name: &str,
+    resources: Option<&RuntimeResources>,
+    state: &mut Execution,
+) -> Result<ActivityExecution, InterpreterError> {
+    state.activity = None;
+    state.attached = None;
+    state.next_activity_class = None;
+    state.root_view = None;
     let class_descriptor = format!("L{};", activity_class_name.replace('.', "/"));
     let class = dex
         .find_class(&class_descriptor)
         .ok_or(InterpreterError::InvalidMethodReference)?;
+    if state.app.application.is_some() {
+        application::initialize_class(dex, &class_descriptor, resources, state, 0)?;
+    }
     let Some(method) = class.find_method("onCreate") else {
         return Ok(ActivityExecution {
             root_view: BasicView::diagnostic(
@@ -255,13 +298,13 @@ pub fn interpret_activity_on_create_with_resources(
             next_activity_class: None,
         });
     };
-    let mut state = Execution::default();
+
     let mut parameters = vec![RegisterValue::Int(0); usize::from(code.ins_size)];
     if !parameters.is_empty() {
         parameters[0] = state.allocate(&class_descriptor);
         state.activity = Some(parameters[0].clone());
     }
-    let result = execute_method(dex, method, 0, &parameters, resources, &mut state);
+    let result = execute_method(dex, method, 0, &parameters, resources, state);
     let root_view = match result {
         Err(error) => {
             let site = state.site;
@@ -284,8 +327,10 @@ pub fn interpret_activity_on_create_with_resources(
                 }
                 error => error,
             };
-            if matches!(error, InterpreterError::ExecutionLimit)
-                || (site.depth == 0 && !state.composing)
+            if matches!(
+                error,
+                InterpreterError::ExecutionLimit | InterpreterError::NativeLibrary { .. }
+            ) || (site.depth == 0 && !state.composing)
             {
                 return Err(error);
             }
@@ -296,6 +341,7 @@ pub fn interpret_activity_on_create_with_resources(
                     ..
                 } => format!("{class_name}->{method_name}"),
                 InterpreterError::ApplicationUnavailable(field) => field.clone(),
+                InterpreterError::NativeLibrary { operation, .. } => operation.clone(),
                 _ => method.clone(),
             };
             state.next_activity_class = None;
@@ -308,7 +354,7 @@ pub fn interpret_activity_on_create_with_resources(
                 Some(operation),
             )
         }
-        Ok(_) => state.root_view.unwrap_or_else(|| {
+        Ok(_) => state.root_view.take().unwrap_or_else(|| {
             BasicView::diagnostic(
                 "Activity 已启动",
                 format!("{activity_class_name} 没有生成可显示的界面。"),
@@ -318,15 +364,16 @@ pub fn interpret_activity_on_create_with_resources(
     Ok(ActivityExecution {
         root_view,
         executed_instructions: state.spent,
-        next_activity_class: state.next_activity_class,
+        next_activity_class: state.next_activity_class.take(),
     })
 }
 
-// An allocation is owned by one onCreate call. Registers and captured fields copy
-// handles, so cyclic objects do not recursively compare, clone or outlive the call.
+// One launch owns the heap across Application startup and Activity redirects.
+// Registers and captured fields copy handles, including for cyclic objects.
 #[derive(Default)]
 struct InstanceData {
     fields: BTreeMap<u32, RegisterValue>,
+    locale: Option<String>,
     items: Vec<RegisterValue>,
     callback: Option<(RegisterValue, String)>,
 }
@@ -334,13 +381,25 @@ struct InstanceData {
 #[derive(Default, Clone, Copy)]
 struct Site {
     index: u32,
+    at_entry: bool,
     pc: usize,
     opcode: u8,
     depth: u8,
 }
 
+impl Site {
+    fn entry(method: &DexMethod) -> Self {
+        Self {
+            index: method.method_index,
+            at_entry: true,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 struct Execution {
+    app: application::AppState,
     spent: u32,
     array_slots: usize,
     site: Site,
@@ -369,18 +428,12 @@ impl Execution {
 }
 
 const MAX_DEPTH: u8 = 8;
+const MAX_STARTUP_FRAMES: u8 = 12;
 
-fn execute_method(
-    dex: &DexFile,
-    method: &DexMethod,
-    call_depth: u8,
+fn method_frame<'a>(
+    method: &'a DexMethod,
     parameter_values: &[RegisterValue],
-    resources: Option<&RuntimeResources>,
-    state: &mut Execution,
-) -> Result<Option<RegisterValue>, InterpreterError> {
-    if call_depth > MAX_DEPTH {
-        return Err(InterpreterError::ExecutionLimit);
-    }
+) -> Result<(&'a DexCode, Vec<RegisterValue>), InterpreterError> {
     let code = method
         .code
         .as_ref()
@@ -391,6 +444,24 @@ fn execute_method(
     let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
     registers[usize::from(code.registers_size - code.ins_size)..]
         .clone_from_slice(parameter_values);
+    Ok((code, registers))
+}
+
+fn execute_method<'a>(
+    dex: &'a DexFile,
+    mut method: &'a DexMethod,
+    call_depth: u8,
+    parameter_values: &[RegisterValue],
+    resources: Option<&RuntimeResources>,
+    state: &mut Execution,
+) -> Result<Option<RegisterValue>, InterpreterError> {
+    if state.app.starting {
+        state.site = Site::entry(method);
+    }
+    if call_depth > MAX_DEPTH || state.app.suspended_frames + call_depth >= MAX_STARTUP_FRAMES {
+        return Err(InterpreterError::ExecutionLimit);
+    }
+    let (mut code, mut registers) = method_frame(method, parameter_values)?;
     let declared_result = result_opcode(
         &dex.method_reference(method.method_index)
             .ok_or(InterpreterError::InvalidMethodReference)?
@@ -404,9 +475,10 @@ fn execute_method(
         let opcode = instruction as u8;
         state.site = Site {
             index: method.method_index,
+            at_entry: false,
             pc: program_counter,
             opcode,
-            depth: call_depth,
+            depth: call_depth + state.app.suspended_frames,
         };
         if state.spent >= MAX_EXECUTION_INSTRUCTIONS {
             return Err(InterpreterError::ExecutionLimit);
@@ -655,6 +727,15 @@ fn execute_method(
                 let type_descriptor = dex
                     .type_descriptor_at(type_index)
                     .ok_or(InterpreterError::InvalidConstant)?;
+                if state.app.application.is_some() {
+                    application::initialize_class(
+                        dex,
+                        type_descriptor,
+                        resources,
+                        state,
+                        call_depth + 1,
+                    )?;
+                }
                 let value = if type_descriptor == "Landroid/content/Intent;" {
                     RegisterValue::Intent { target_class: None }
                 } else if matches!(
@@ -755,6 +836,40 @@ fn execute_method(
                 set_register(&mut registers, a, value)?;
                 program_counter += 2;
             }
+            0x24 | 0x25 => {
+                // filled-new-array uses the same 35c/3rc register encoding as invoke.
+                let (ty, sources) = if opcode == 0x24 {
+                    decode_invoke(instruction, code, program_counter)?
+                } else {
+                    decode_invoke_range(instruction, code, program_counter)?
+                };
+                let descriptor = dex
+                    .type_descriptor_at(ty)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                let element = descriptor
+                    .strip_prefix('[')
+                    .ok_or(InterpreterError::InvalidOperand)?;
+                if !matches!(element, "I" | "B" | "Z" | "F" | "S" | "C")
+                    && !element.starts_with(['[', 'L'])
+                {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                if sources.len() > 65536 - state.array_slots {
+                    return Err(InterpreterError::ExecutionLimit);
+                }
+                let items = sources
+                    .iter()
+                    .map(|r| get_register(&registers, usize::from(*r)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                state.array_slots += items.len();
+                let array = state.allocate(descriptor);
+                if let RegisterValue::Instance { id, .. } = array {
+                    state.objects[id].items = items;
+                }
+                pending_result = Some(array);
+                expected_move = Some(OP_MOVE_RESULT_OBJECT);
+                program_counter += 3;
+            }
             OP_ARRAY_LENGTH => {
                 let RegisterValue::Instance { id, class_name } =
                     get_register(&registers, usize::from(instruction >> 12))?
@@ -781,12 +896,22 @@ fn execute_method(
                         .get(program_counter + 1)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                let field = dex
-                    .field_reference(field_index)
+                let (field_index, field) = dex
+                    .resolve_field(field_index)
                     .ok_or(InterpreterError::InvalidMethodReference)?;
                 let a = usize::from((instruction >> 8) & 15);
                 let b = usize::from(instruction >> 12);
                 let receiver = get_register(&registers, b)?;
+                if field.access_flags.is_some_and(|flags| flags & 8 != 0)
+                    || (state.app.starting && field.access_flags.is_none())
+                    // Activity-only probes can still carry untyped platform
+                    // placeholders. A full launch has a real Application heap.
+                    || (state.app.application.is_some() && field.access_flags.is_some()
+                        && matches!(&receiver, RegisterValue::Instance {class_name,..}
+                            if !dex.is_subtype(class_name, &field.declaring_class)))
+                {
+                    return Err(InterpreterError::InvalidOperand);
+                }
                 if opcode <= OP_IGET_END {
                     let value = match receiver {
                         RegisterValue::Instance { id, .. } => state.objects[id]
@@ -794,7 +919,9 @@ fn execute_method(
                             .get(&field_index)
                             .cloned()
                             .unwrap_or_else(|| default_field_value(&field.field_type)),
-                        _ if state.composing => return Err(InterpreterError::InvalidOperand),
+                        _ if state.composing || state.app.starting => {
+                            return Err(InterpreterError::InvalidOperand);
+                        }
                         _ => default_field_value(&field.field_type),
                     };
                     if let RegisterValue::Wide(n) = value {
@@ -806,7 +933,7 @@ fn execute_method(
                     state.objects[id]
                         .fields
                         .insert(field_index, get_register(&registers, a)?);
-                } else if state.composing {
+                } else if state.composing || state.app.starting {
                     return Err(InterpreterError::InvalidOperand);
                 }
                 program_counter += 2;
@@ -856,19 +983,28 @@ fn execute_method(
                         .get(program_counter + 1)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                let field = dex
-                    .field_reference(idx)
+                let (idx, field) = dex
+                    .resolve_field(idx)
                     .ok_or(InterpreterError::InvalidConstant)?;
+                if field.access_flags.is_some_and(|flags| flags & 8 == 0) {
+                    return Err(InterpreterError::InvalidOperand);
+                }
                 let owner = field.declaring_class.as_str();
+                if state.app.application.is_some() {
+                    application::initialize_class(dex, owner, resources, state, call_depth + 1)?;
+                }
                 if opcode >= OP_SPUT_START {
+                    if state.app.starting && field.access_flags.is_none() {
+                        return Err(InterpreterError::InvalidConstant);
+                    }
                     state.statics.insert(idx, get_register(&registers, reg)?);
                 } else {
-                    // Only initialize generated composable singletons. The scope is
-                    // the current execution, including recursive reads in <clinit>.
-                    if owner
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|n| n.starts_with("ComposableSingletons$"))
+                    // Isolated Activity probes only initialize generated Compose singletons.
+                    if state.app.application.is_none()
+                        && owner
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|n| n.starts_with("ComposableSingletons$"))
                         && state.initialized.insert(owner.to_owned())
                         && let Some(init) = dex
                             .find_class(owner)
@@ -880,16 +1016,33 @@ fn execute_method(
                     }
                     let value = if let Some(value) = state.statics.get(&idx) {
                         value.clone()
+                    } else if let Some(value) = field.initial_value {
+                        static_field_value(dex, value)?
+                    } else if field.access_flags.is_some() && state.initialized.contains(owner) {
+                        default_field_value(&field.field_type)
                     } else if opcode == OP_SGET_OBJECT
+                        && !state.app.starting
                         && (owner.starts_with("Landroidx/compose/") || owner == "Lkotlin/Unit;")
                     {
                         let instance = state.allocate(&field.field_type);
                         state.statics.insert(idx, instance.clone());
                         instance
+                    } else if owner == "Landroid/os/Build$VERSION;"
+                        && field.name == "SDK_INT"
+                        && field.field_type == "I"
+                    {
+                        RegisterValue::Int(24)
+                    } else if owner == "Ljava/lang/Boolean;"
+                        && field.name == "TYPE"
+                        && field.field_type == "Ljava/lang/Class;"
+                    {
+                        RegisterValue::Class("Z".to_string())
                     } else if owner == "Ljava/lang/Boolean;"
                         && matches!(field.name.as_str(), "TRUE" | "FALSE")
                     {
                         RegisterValue::BoxedBoolean(field.name == "TRUE")
+                    } else if state.app.starting {
+                        return Err(InterpreterError::InvalidConstant);
                     } else if opcode == OP_SGET_OBJECT
                         && state.composing
                         && dex.is_subtype(&field.field_type, "Landroid/app/Application;")
@@ -948,7 +1101,7 @@ fn execute_method(
                 let right_register = usize::from((instruction >> 12) as u8);
                 let left = get_register(&registers, left_register)?;
                 let right = get_register(&registers, right_register)?;
-                if state.composing
+                if (state.composing || state.app.starting)
                     && (matches!(left, RegisterValue::Object)
                         || matches!(right, RegisterValue::Object))
                 {
@@ -988,7 +1141,7 @@ fn execute_method(
                 let value = get_register(&registers, register)?;
                 let value = match value {
                     RegisterValue::Int(value) => value,
-                    RegisterValue::Object if state.composing => {
+                    RegisterValue::Object if state.composing || state.app.starting => {
                         return Err(InterpreterError::InvalidOperand);
                     }
                     _ if matches!(opcode, OP_IF_EQZ | OP_IF_NEZ) => 1,
@@ -1119,6 +1272,48 @@ fn execute_method(
                 }
                 if word != arguments.len() {
                     return Err(InterpreterError::InvalidOperand);
+                }
+                if state.app.application.is_some()
+                    && !matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE)
+                    && matches!(arguments.first(), Some(RegisterValue::Int(0)))
+                {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                // A constructor ending in super(...); return-void needs no
+                // suspended caller. Replace the frame only for an actual parent
+                // constructor on this same receiver, and count the return too.
+                if method.name == "<init>"
+                    && declared_result.is_none()
+                    && matches!(opcode, OP_INVOKE_DIRECT | OP_INVOKE_DIRECT_RANGE)
+                    && method_reference.name == "<init>"
+                    && method_reference.return_type == "V"
+                    && code.instructions.get(program_counter + 3) == Some(&0x000e)
+                    && code.ins_size > 0
+                    && argument_registers.first() == Some(&(code.registers_size - code.ins_size))
+                    && dex
+                        .find_class(&method.declaring_class)
+                        .and_then(|c| c.superclass.as_ref())
+                        == Some(&method_reference.declaring_class)
+                    && let Some(parent) = find_method(
+                        dex,
+                        &method_reference.declaring_class,
+                        method_reference,
+                        false,
+                    )
+                {
+                    if state.spent >= MAX_EXECUTION_INSTRUCTIONS {
+                        return Err(InterpreterError::ExecutionLimit);
+                    }
+                    state.spent += 1;
+                    method = parent;
+                    if state.app.starting {
+                        state.site = Site::entry(method);
+                    }
+                    (code, registers) = method_frame(method, &arguments)?;
+                    pending_result = None;
+                    expected_move = None;
+                    program_counter = 0;
+                    continue;
                 }
                 expected_move = result_opcode(&method_reference.return_type);
                 let site = state.site;
@@ -1269,6 +1464,34 @@ fn invoke_bridge(
             | OP_INVOKE_INTERFACE
             | OP_INVOKE_INTERFACE_RANGE
     );
+    // Resolve guest overrides before a framework bridge can consume them.
+    // A native override also hides a parent's executable implementation.
+    if dynamic
+        && state.app.application.is_some()
+        && let Some(RegisterValue::Instance {
+            class_name: receiver,
+            ..
+        }) = arguments.first()
+        && let Some(target) = lookup_method(dex, receiver, reference, false)
+    {
+        if target.code.is_none() || target.access_flags & 0x500 != 0 {
+            let actual = dex
+                .method_reference(target.method_index)
+                .ok_or(InterpreterError::InvalidMethodReference)?;
+            return Err(unsupported(actual, opcode));
+        }
+        if state.app.starting || application::is_context_method(method_name) {
+            return execute_method(dex, target, call_depth + 1, &arguments, resources, state);
+        }
+    }
+    if let Some(result) = application::invoke(
+        dex, resources, call_depth, state, reference, &arguments, opcode,
+    ) {
+        return result;
+    }
+    if is_static && state.app.application.is_some() {
+        application::initialize_class(dex, class_name, resources, state, call_depth + 1)?;
+    }
     // On the initial Compose attachment the Activity is the decor view's
     // lifecycle / model / saved-state owner, if it implements that interface.
     if is_static
@@ -1440,7 +1663,7 @@ fn invoke_bridge(
     {
         return Ok(Some(value));
     }
-    if dynamic {
+    if dynamic && !state.app.starting {
         match method_name {
             "getWindow" => {
                 return Ok(Some(state.allocate("Landroid/view/Window;")));
@@ -1600,7 +1823,7 @@ fn invoke_bridge(
             _ => {}
         }
     }
-    if matches!(opcode, OP_INVOKE_SUPER | OP_INVOKE_SUPER_RANGE) {
+    if !state.app.starting && matches!(opcode, OP_INVOKE_SUPER | OP_INVOKE_SUPER_RANGE) {
         return Ok(None);
     }
     if dynamic
@@ -1683,6 +1906,7 @@ fn invoke_bridge(
         }
     }
     if method_name == "<init>"
+        && !state.app.starting
         && ((class_name.starts_with("Landroid/") || class_name.starts_with("Landroidx/"))
             || !matches!(arguments.first(), Some(RegisterValue::Instance { .. })))
     {
@@ -1708,7 +1932,7 @@ fn invoke_bridge(
     {
         return Ok(Some(RegisterValue::Int(i32::from(left == right))));
     }
-    if state.composing {
+    if state.composing || state.app.starting {
         return Err(unsupported(reference, opcode));
     }
     Ok(match return_type {
@@ -1733,12 +1957,22 @@ fn find_method<'a>(
     reference: &DexMethodReference,
     is_static: bool,
 ) -> Option<&'a DexMethod> {
+    lookup_method(dex, class_name, reference, is_static).filter(|m| m.code.is_some())
+}
+
+// Keep an abstract or native override distinct from an absent declaration.
+// Callers that need an executable DEX method use find_method above.
+fn lookup_method<'a>(
+    dex: &'a DexFile,
+    class_name: &str,
+    reference: &DexMethodReference,
+    is_static: bool,
+) -> Option<&'a DexMethod> {
     let mut current = class_name;
-    for _ in 0..16 {
+    for _ in 0..64 {
         let class = dex.find_class(current)?;
         if let Some(method) = class.methods.iter().find(|m| {
             m.name == reference.name
-                && m.code.is_some()
                 && (m.access_flags & 8 != 0) == is_static
                 && dex.method_reference(m.method_index).is_some_and(|r| {
                     r.parameter_types == reference.parameter_types
@@ -1761,6 +1995,28 @@ fn default_field_value(field_type: &str) -> RegisterValue {
     } else {
         RegisterValue::Int(0)
     }
+}
+
+fn static_field_value(
+    dex: &DexFile,
+    value: crate::dex::StaticValue,
+) -> Result<RegisterValue, InterpreterError> {
+    use crate::dex::StaticValue;
+    Ok(match value {
+        StaticValue::Int(n) => RegisterValue::Int(n),
+        StaticValue::Wide(n) => RegisterValue::Wide(n),
+        StaticValue::String(idx) => RegisterValue::String(
+            dex.string_at(idx)
+                .ok_or(InterpreterError::InvalidConstant)?
+                .into(),
+        ),
+        StaticValue::Class(idx) => RegisterValue::Class(
+            dex.type_descriptor_at(idx)
+                .ok_or(InterpreterError::InvalidConstant)?
+                .into(),
+        ),
+        StaticValue::Null => RegisterValue::Int(0),
+    })
 }
 
 fn is_android_view_class(dex: &DexFile, class_name: &str) -> bool {

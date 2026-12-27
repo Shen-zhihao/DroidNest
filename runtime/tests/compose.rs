@@ -105,12 +105,7 @@ fn extracts_only_verified_direct_compose_text_calls() {
 fn renders_compiler_generated_column_row_and_button() {
     let apk = std::env::var_os("DROIDNEST_COMPOSE_APK").expect("set DROIDNEST_COMPOSE_APK");
     let loaded = droidnest_runtime::load_apk_activity(std::path::Path::new(&apk)).unwrap();
-    let execution = droidnest_runtime::interpret_activity_on_create_with_resources(
-        &loaded.dex,
-        &loaded.class_name,
-        loaded.resources.as_ref(),
-    )
-    .unwrap();
+    let (_, execution) = droidnest_runtime::launch_apk(&loaded).unwrap();
     assert_eq!(
         execution.root_view,
         BasicView::Column {
@@ -122,7 +117,7 @@ fn renders_compiler_generated_column_row_and_button() {
                 },
                 BasicView::Row {
                     children: vec![
-                        BasicView::text("Status"),
+                        BasicView::text("Ready"),
                         BasicView::Button {
                             text: "Continue".into()
                         }
@@ -328,7 +323,7 @@ fn compose_program(callback: &[u16], label: &[u16]) -> droidnest_runtime::DexFil
             external(7, "endReplaceGroup", &[]),
         ],
         &[(2, 17), (3, 18), (4, 18), (5, 18), (6, 19)],
-        &[(0, 33, "unknown")],
+        &[(0, 33, "unknown", None)],
     );
     droidnest_runtime::DexFile::parse(&bytes).unwrap()
 }
@@ -393,7 +388,7 @@ fn empty_or_ambiguous_button_content_is_not_a_label() {
 
 #[test]
 #[ignore = "requires Airhand 1.0.3 in DROIDNEST_AIRHAND_APK"]
-fn airhand_calls_the_captured_content_and_never_reports_an_empty_success() {
+fn isolated_airhand_activity_requires_an_initialized_application() {
     let apk = std::env::var_os("DROIDNEST_AIRHAND_APK").expect("set DROIDNEST_AIRHAND_APK");
     let loaded = droidnest_runtime::load_apk_activity(std::path::Path::new(&apk)).unwrap();
     for name in [
