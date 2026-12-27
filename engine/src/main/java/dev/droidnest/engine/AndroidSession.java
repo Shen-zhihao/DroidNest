@@ -33,7 +33,7 @@ import java.util.Properties;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 @LazyApplication(LazyApplication.LazyLoad.ON)
-public final class AndroidSession {
+public class AndroidSession {
     public static final class Runner extends RobolectricTestRunner {
         public Runner(Class<?> type) throws InitializationError {
             super(type);
@@ -49,6 +49,13 @@ public final class AndroidSession {
     }
 
     public static String start(Path apk, String application, String launcher) throws Exception {
+        return start(apk, application, launcher, AndroidSession.class);
+    }
+
+    protected void onActivity(Activity activity) throws Exception {}
+
+    protected static String start(Path apk, String application, String launcher,
+                                  Class<? extends AndroidSession> session) throws Exception {
         try (ApkFile file = new ApkFile(apk.toFile())) {
             Files.writeString(Path.of("manifest.xml"), file.getManifestXml());
         }
@@ -56,7 +63,7 @@ public final class AndroidSession {
         System.setProperty("droidnest.application", application);
         System.setProperty("droidnest.launcher", launcher);
         System.clearProperty("droidnest.startup");
-        var result = JUnitCore.runClasses(AndroidSession.class);
+        var result = JUnitCore.runClasses(session);
         if (!result.wasSuccessful() || result.getRunCount() != 1) {
             for (var failure : result.getFailures()) failure.getException().printStackTrace();
             throw new IllegalStateException("Android session did not complete");
@@ -102,6 +109,8 @@ public final class AndroidSession {
 
     @Test
     public void session() throws Exception {
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true);
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
         GuestBridge.open(archive());
         try {
             ApplicationLifecycleMonitorRegistry.getInstance().addLifecycleCallback(callback);
@@ -121,6 +130,7 @@ public final class AndroidSession {
                     throw new IllegalStateException("launcher finished before display");
                 }
                 System.setProperty("droidnest.startup", status + " activity=" + launcher.getName());
+                onActivity(activity.get());
             } finally {
                 activity.pause().stop().destroy();
             }

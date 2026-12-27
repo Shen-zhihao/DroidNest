@@ -29,6 +29,7 @@ import java.util.jar.JarOutputStream;
 
 public final class ApkClasses implements DexExceptionHandler {
     private static final String BRIDGE = "dev/droidnest/engine/GuestBridge";
+    private final Set<String> interfaces = new HashSet<>();
     private final Map<String, Set<String>> expected = new HashMap<>();
 
     @Override
@@ -52,6 +53,7 @@ public final class ApkClasses implements DexExceptionHandler {
         converter.getReader().accept(new DexFileVisitor() {
             public DexClassVisitor visit(int flags, String type, String parent, String[] interfaces) {
                 String owner = type.substring(1, type.length() - 1);
+                if ((flags & Opcodes.ACC_INTERFACE) != 0) ApkClasses.this.interfaces.add(owner);
                 Set<String> methods = new HashSet<>();
                 if (expected.putIfAbsent(owner, methods) != null) {
                     throw new IllegalStateException("duplicate DEX class");
@@ -136,7 +138,8 @@ public final class ApkClasses implements DexExceptionHandler {
                                 && (method.equals("loadLibrary") || method.equals("load"))) {
                             owner = BRIDGE;
                         }
-                        super.visitMethodInsn(opcode, owner, method, descriptor, isInterface);
+                        super.visitMethodInsn(opcode, owner, method, descriptor,
+                                isInterface || interfaces.contains(owner));
                     }
                 };
             }

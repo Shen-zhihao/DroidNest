@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 AIRHAND = '22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c'
-MODES = {'isolation': 'IsolationTest', 'native': 'NativeEngineTest', 'android': 'AndroidSessionTest', 'convert': 'ApkClasses'}
+MODES = {'isolation': 'IsolationTest', 'native': 'NativeEngineTest', 'android': 'AndroidSessionTest', 'convert': 'ApkClasses', 'frames': 'FramePumpTest'}
 
 
 def run(engine, mode, source, directory):
@@ -27,7 +27,7 @@ def run(engine, mode, source, directory):
         archive.chmod(0o400)
         argument = str(archive)
 
-    if mode == 'android':
+    if mode in ('android', 'frames'):
         result = launch(engine, 'convert', argument, work, archive)
         if result:
             return result

@@ -58,3 +58,9 @@ providers, the actual Application, JNI and log counts, localized resource and
 the launcher Activity. This checks startup only. It does not sign, patch or
 rebuild the input APK. JNI signatures other than the two above are rejected
 at the point of invocation. This experiment is not a general ART replacement.
+
+Run `python3 -B engine/run.py engine/build/engine frames "$DROIDNEST_AIRHAND_APK"`
+to exercise the original login screen. At 400 × 760 and 160 dpi the test
+checks rendered pixels for the login button and validation border, types
+three test digits in the phone field, opens the language popup and closes
+it with Back. It does not request an SMS or submit credentials.

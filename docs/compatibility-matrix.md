@@ -101,3 +101,9 @@ the phone launcher was app.airhand.android.ui.MainActivity. An additional
 class-loading probe verified 4,283 classes. Four referenced the unavailable
 legacy android.view.RenderNode API. Those paths remain unverified. The
 default Rust session still reports its original native library error.
+
+The independent frame test rendered the original Compose login page at
+400 × 760. Tapping the empty form produced a red validation state. The
+phone field displayed the three typed digits. The language popup showed
+简体中文 and English and closed on Back. No SMS, login, live connection or
+remote control was exercised.

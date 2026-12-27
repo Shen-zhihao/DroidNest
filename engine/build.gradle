@@ -45,6 +45,7 @@ def androidTestClasses = tasks.register('androidTestClasses', Sync) {
 
 dependencies {
     compileOnly files(configurations.framework)
+    testCompileOnly files(configurations.framework)
     implementation files(fileTree(layout.buildDirectory.dir('android-test')) {
         include '*.jar'
     }).builtBy(androidTestClasses)

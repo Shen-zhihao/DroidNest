@@ -334,3 +334,17 @@ The macOS host locates the runtime executable in this order:
 1. `DROIDNEST_RUNTIME_PATH`, when set and non-empty. An unusable override is authoritative and reports the runtime as unavailable.
 2. Bundled helper locations inside the host app bundle: `Contents/Helpers/droidnest-runtime`, `Contents/Resources/droidnest-runtime`, then the bundle root.
 3. Development builds found by walking up to eight parent directories from the host executable and the current working directory, checking `runtime/target/release/droidnest-runtime` and `runtime/target/debug/droidnest-runtime`. When several exist, the most recently modified executable wins.
+
+## Experimental ARM64 worker
+
+A development build may use a separate JVM for the pinned APK. The worker
+executes without network access. It owns Android objects, the paused main
+looper, Choreographer and the ARM64 guest for one session. Guest logs never
+share the binary output stream. The worker emits a frame after startup and
+after each accepted input. It accepts ASCII lines `tap X Y`, `key NAME` and
+`stop` over a private pipe. The parent has at most one outstanding request.
+Each reply has big endian 32-bit sequence (starts at one), cumulative JNI
+calls and PNG length, then that many bytes of PNG data. The PNG limit is
+655,360 bytes. The parent rejects a sequence gap, corrupt header or short
+read. The frame clock advances during capture and input. The worker does not
+stream idle animations or run network operations in the background.
