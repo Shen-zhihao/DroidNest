@@ -117,6 +117,8 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [x] Validate in-memory SharedPreferences and simple queued tasks. Confirm that Kotlin Compose and Java Views render application-provided values through the packaged helper.
 - [x] Record the [Airhand startup failure](../../compatibility-matrix.md) at `Native.<clinit>` calling `System.loadLibrary("airhand_android")`. It blocks before Activity creation. Keep Activity-only probes separate.
 - [x] Implement verified guest button callbacks and a View refresh in the Java sample. Keep unsupported input explicitly unhandled.
+- [x] Dispatch verified Material 3 Button callbacks, refresh Activity-owned scalar state and reject stale target IDs. Exercise sustained interaction while preserving per-event limits.
+- [ ] Support state created in the content callback with `remember`, including slot identity and disposal when a branch disappears.
 - [x] Assess the Android JNI dependencies required by Airhand before attempting native execution. Keep unsupported native calls as launch failures.
 
 ### Stage 4: Basic input and per-window services

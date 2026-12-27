@@ -1,4 +1,5 @@
-// One initial composition. Only a real content callback gets a Composer token.
+// Only an installed content callback gets a Composer token.
+pub(super) mod interaction;
 use super::{Execution, InterpreterError, RegisterValue, execute_method, find_method, unsupported};
 use crate::compose::{ComposeBridge, Container};
 use crate::dex::{DexFile, DexMethod, DexMethodReference};
@@ -103,7 +104,7 @@ fn erased_target<'a>(
     if !dex.is_subtype(receiver, interface) {
         return None;
     }
-    if matches!(interface, FUNCTION2 | FUNCTION3) {
+    if matches!(interface, FUNCTION0 | FUNCTION2 | FUNCTION3) {
         let signature = DexMethodReference {
             declaring_class: interface.into(),
             name: "invoke".into(),
@@ -154,7 +155,7 @@ impl ContentCall<'_> {
         if let Some(container) = kind {
             let scope = match container {
                 Container::Column => "Landroidx/compose/foundation/layout/ColumnScope;",
-                Container::Row | Container::Button => {
+                Container::Row | Container::Button(_) => {
                     "Landroidx/compose/foundation/layout/RowScope;"
                 }
             };
@@ -265,6 +266,7 @@ fn render(
     callback: &RegisterValue,
     interface: &str,
 ) -> Result<(), InterpreterError> {
+    state.interactions.clear_content();
     state.composing = true;
     ContentCall {
         dex,
@@ -277,6 +279,7 @@ fn render(
         .ok_or(InterpreterError::ViewMissing)?;
     state.widgets.root = None;
     state.root_view = Some(tree);
+    state.interactions.installed(callback, interface);
     state.restart = None;
     state.pending_slot = None;
     state.composing = false;
@@ -300,6 +303,9 @@ pub(super) fn invoke(
         opcode,
         super::OP_INVOKE_STATIC | super::OP_INVOKE_STATIC_RANGE
     );
+    if let Some(handled) = interaction::invoke(dex, state, reference, args, is_static) {
+        return handled;
+    }
     let invalid = || unsupported(reference, opcode);
     if is_static
         && owner == "Landroidx/compose/runtime/internal/ComposableLambdaKt;"
@@ -360,7 +366,7 @@ pub(super) fn invoke(
             ("Landroidx/compose/material3/ButtonKt;", "Button")
                 if params == BUTTON_ARGS && matches!(args.first(), Some(Instance { .. })) =>
             {
-                Some(Container::Button)
+                Some(Container::Button(state.interactions.register(dex, args)))
             }
             _ => None,
         };

@@ -32,6 +32,8 @@
 - [ ] Add app storage, clipboard, keyboard, mouse, and network
 - [x] Record verified APK results in the [compatibility matrix](compatibility-matrix.md)
 - [x] Dispatch registered Java button clicks into the APK and refresh the owning window
+- [x] Refresh a Material 3 Button and Text after a Kotlin callback changes Activity-owned MutableState
+- [ ] Support keyed `remember` state and nested composition changes
 
 ## Explicit non-goals for the first release
 

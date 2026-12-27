@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val completed = mutableStateOf(false)
         val content = ComposeView(this)
         content.setContent {
             Column(
@@ -26,8 +28,11 @@ class MainActivity : ComponentActivity() {
                 Text("Compose sample")
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text((application as SampleApplication).status)
-                    Button(onClick = {}) { Text("Continue") }
+                    val done = completed.value
+                    Text(if (done) "Done" else (application as SampleApplication).status)
+                    Button(onClick = { completed.value = !completed.value }) {
+                        Text(if (done) "Reset" else "Continue")
+                    }
                 }
             }
         }

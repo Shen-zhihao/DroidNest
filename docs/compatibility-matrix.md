@@ -1,6 +1,6 @@
 # APK Compatibility Matrix
 
-Two SDK-built APKs reached a rendered first frame. Airhand stopped during Application initialization. All three APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
+Two SDK-built APKs rendered a first frame and responded to button clicks. Airhand stopped during Application initialization. All three APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
 
 | APK | Package / version | Launcher | DEX containing Application and Activity | Session result | macOS host |
 | --- | --- | --- | --- | --- | --- |
@@ -11,12 +11,16 @@ Two SDK-built APKs reached a rendered first frame. Airhand stopped during Applic
 ## What ran
 
 - Both samples use a manifest-declared `SampleApplication` in their own package. Both completed `created → view → started → resumed → paused → stopped → destroyed` with the launcher as the active Activity and no errors or unsupported operations. The previous Compose build without a custom Application also rendered successfully.
-- The Kotlin sample writes `Ready` to an in-memory preference, reads it back into the Application instance and displays that field through a Compose content callback. The measured tree has 20 dp padding, 12 dp column spacing, a 4 dp spacer and 8 dp row spacing. The button label comes from its content callback.
+- The Kotlin sample writes `Ready` to an in-memory preference, reads it back into the Application instance and displays that field through a Compose content callback. The measured tree has 20 dp padding, 12 dp column spacing, a 4 dp spacer and 8 dp row spacing. The button label comes from its content callback. AppKit mouse events on `Continue` ran the compiled Kotlin `Function0` and changed the displayed `Ready / Continue` to `Done / Reset`. The previous target ID stopped working, and `Reset` restored the original values without relaunching the Activity.
 - The Java sample reads the package name and ready flag through the Activity base context. The button label checks Application identity and the separation of the two base contexts. Two independent 420 × 560 point AppKit windows rendered through Swift import, the packaged helper and `ActivityWindowView`. AppKit mouse events sent to the Java window's SwiftUI button ran the APK's anonymous `OnClickListener`. The first click changed the title and button to `Ready` and `Back`. A second click restored the original values. The Compose session stayed unchanged. The previous Java build without a listener produced no click target.
 - Airhand SHA-256 `22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c` reached `app.airhand.android.AirhandApp.onCreate`. Its call to `Native.init` triggers `Lapp/airhand/android/core/Native;-><clinit>`. PC 9, opcode `0x71` invokes `Ljava/lang/System;->loadLibrary` for `airhand_android`. The APK contains `libairhand_android.so` for both listed ABIs. The runtime reports `native_library_unsupported` before any Activity, with `ready → error → stopped`. The helper exits 0 and the verifier exits 1 as expected for a blocked launch.
 - The Android NDK `llvm-readelf` tool inspected both copies of `libairhand_android.so` via a read-only pipe. Each exports `Java_app_airhand_android_core_Native_init` and declares `liblog.so`, `libdl.so`, `libm.so` and `libc.so` as dynamic dependencies. The ABI and symbol are present. Executing them requires an Android-compatible native environment and a JNI bridge. The test did not load the library.
 - The separate Activity-only regression still exercises Airhand MainActivity and TvActivity up to `LE1/g;->b`, PC 141, opcode `0x62`. Those probes omit Application initialization and encounter the uninitialized `AirhandApp.m`. They provide no evidence of a working Airhand screen.
 - The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java sample has no native ABI entries. DroidNest does not load guest libraries.
+
+## Repeated input
+
+The Release helper handled 10,000 sequential click requests for each sample. Each request used the latest target ID and checked the returned label. The previous implementation exhausted the launch budget on Compose click 196. A regression test now performs 300 state changes. The 10,000-click runs exercised the JSON session. The separate offscreen macOS checks used two mouse actions per window and verified the rendered result.
 
 ## macOS file-open checks
 
@@ -35,6 +39,8 @@ export DROIDNEST_COMPOSE_APK="$PWD/samples/compose/build/outputs/apk/debug/sampl
 export DROIDNEST_VIEWS_APK="$PWD/samples/views/build/outputs/apk/debug/views-debug.apk"
 export DROIDNEST_AIRHAND_APK=/absolute/path/to/Airhand-1.0.3-release.apk
 cargo test --locked --manifest-path runtime/Cargo.toml -- --include-ignored
+cargo build --release --locked --manifest-path runtime/Cargo.toml
+DROIDNEST_RUNTIME_PATH="$PWD/runtime/target/release/droidnest-runtime" swift test --package-path macOS --filter InteractiveApkTests
 python3 -B scripts/test_verify_real_apk.py
 ./scripts/verify-real-apk.sh "$DROIDNEST_COMPOSE_APK"
 ./scripts/verify-real-apk.sh "$DROIDNEST_VIEWS_APK"
@@ -42,7 +48,7 @@ python3 -B scripts/test_verify_real_apk.py
 ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
 ```
 
-Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. A diagnostic View can pass the lifecycle check. Require `viewKind: rendered` and compare the expected controls for a first-frame check. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
+Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. Build both current samples before running the interactive tests in `runtime/tests/input.rs`. The opt-in Swift test imports both APKs with a temporary catalog and dispatches clicks through the same AppModel used by SwiftUI. Set all three path variables to enable it. The shell verifier checks startup and shutdown without sending clicks. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. A diagnostic View can pass the lifecycle check. Require `viewKind: rendered` and compare the expected controls for a first-frame check. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
 
 ## Limits
 

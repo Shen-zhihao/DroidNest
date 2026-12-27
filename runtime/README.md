@@ -21,7 +21,7 @@ The inspector reads ZIP central-directory names and `AndroidManifest.xml` only. 
 
 The `session` command inspects the APK, loads the launcher's DEX and emits `ready`. Send `{"command":"start_activity"}` to execute the supported Application and Activity startup sequence. The helper emits `created`, a View snapshot, `started` and `resumed` on success. An Application failure emits a structured `error.startup` before any Activity event. Send `{"command":"shutdown"}` followed by a newline to end the session.
 
-Use `launch_apk` for a launch with Application initialization, shared state and bounded redirects. The lower-level `interpret_activity_on_create` functions run an Activity in isolation for focused tests. See the [APK compatibility matrix](../docs/compatibility-matrix.md) for runnable Java Views and Kotlin Compose samples and the current native library boundary.
+Use `ActivitySession::start` to keep the guest heap available for button callbacks and `ActivitySession::click` to obtain a refreshed View. Use `launch_apk` for a single snapshot from a launch with Application initialization, shared state and bounded redirects. The lower-level `interpret_activity_on_create` functions run an Activity in isolation for focused tests. See the [APK compatibility matrix](../docs/compatibility-matrix.md) for runnable Java Views and Kotlin Compose samples and the current native library boundary.
 
 ## Modules
 
@@ -32,7 +32,8 @@ Use `launch_apk` for a launch with Application initialization, shared state and 
 - `src/activity.rs` resolves a launchable Activity, loads its class metadata, and owns the minimal lifecycle state machine.
 - `src/interpreter.rs` executes the supported DEX instruction subset and calls the basic View bridge.
 - `src/interpreter/application.rs` initializes one Application, its context and in-memory preference files before the first Activity.
-- `src/interpreter/composition.rs` binds content callbacks and Compose operations to the initial View tree. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
+- `src/interpreter/widgets.rs` preserves View identity and dispatches Android click listeners.
+- `src/interpreter/composition.rs` binds content callbacks and supports a limited state-driven refresh after a Kotlin button callback. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
 - `src/view.rs` defines the serializable basic View model.
 - `src/protocol.rs` defines the JSON response and session event envelopes.
 - `src/main.rs` implements the `droidnest-runtime` CLI.

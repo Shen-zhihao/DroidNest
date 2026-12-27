@@ -1,6 +1,6 @@
 // Guest View references retain identity through moves, fields and callbacks.
 // A serializable BasicView is materialized only at a protocol boundary.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Execution, InterpreterError, RegisterValue, execute_method, find_method, unsupported};
 use crate::{
@@ -46,6 +46,7 @@ fn dimension(value: i32) -> Result<LayoutDimension, InterpreterError> {
 #[derive(Default)]
 pub(super) struct Widgets {
     nodes: BTreeMap<usize, Widget>,
+    published: BTreeSet<usize>,
     pub root: Option<usize>,
 }
 
@@ -153,22 +154,32 @@ impl Widgets {
         Ok(())
     }
 
-    pub fn snapshot(&self, id: usize, depth: usize) -> Result<BasicView, InterpreterError> {
+    pub fn snapshot(&mut self) -> Result<BasicView, InterpreterError> {
+        let id = self.root.ok_or(InterpreterError::ViewMissing)?;
+        Self::snapshot_node(&self.nodes, &mut self.published, id, 0)
+    }
+
+    fn snapshot_node(
+        nodes: &BTreeMap<usize, Widget>,
+        published: &mut BTreeSet<usize>,
+        id: usize,
+        depth: usize,
+    ) -> Result<BasicView, InterpreterError> {
         if depth > MAX_DEPTH {
             return Err(InterpreterError::ExecutionLimit);
         }
-        let node = self
-            .nodes
+        let node = nodes
             .get(&id)
             .ok_or(InterpreterError::InvalidViewArgument)?;
         let mut view = node.shape.clone();
         if node.accepts_click()
             && let BasicView::Button { target_id, .. } = &mut view
         {
+            published.insert(id);
             *target_id = Some(id as u32);
         }
         for &child in &node.children {
-            if !view.append_child(self.snapshot(child, depth + 1)?) {
+            if !view.append_child(Self::snapshot_node(nodes, published, child, depth + 1)?) {
                 return Err(InterpreterError::InvalidViewArgument);
             }
         }
@@ -187,6 +198,22 @@ impl Widgets {
             current = self.nodes.get(&index).and_then(|n| n.parent);
         }
         false
+    }
+
+    pub fn trace(&self, id: usize, pending: &mut Vec<usize>) {
+        if let Some(node) = self.nodes.get(&id) {
+            pending.extend(&node.children);
+            pending.extend(node.parent);
+            if let Some(RegisterValue::Instance { id, .. }) = &node.listener {
+                pending.push(*id);
+            }
+        }
+    }
+
+    // Retire the published ID without keeping its old subtree alive.
+    pub fn release(&mut self, id: usize) -> bool {
+        self.nodes.remove(&id);
+        !self.published.contains(&id)
     }
 
     pub fn has_actions(&self) -> bool {
@@ -351,6 +378,36 @@ pub(super) fn click(
         state,
     )?;
     state.dispatching = false;
-    let root = state.widgets.root.ok_or(InterpreterError::ViewMissing)?;
-    state.widgets.snapshot(root, 0).map(Some)
+    state.widgets.snapshot().map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_button_ids_do_not_pin_their_detached_parents_and_siblings() {
+        let mut state = Execution::default();
+        let _ = state.new_instance(LINEAR);
+        let _ = state.new_instance(BUTTON);
+        state.widgets.root = Some(0);
+        state.widgets.attach_child(0, 1).unwrap();
+        let button = state.widgets.nodes.get_mut(&1).unwrap();
+        button.listener = Some(RegisterValue::Instance {
+            class_name: "Ltest/Listener;".into(),
+            id: 0,
+        });
+        button.clickable = true;
+        for id in 2..102 {
+            let _ = state.new_instance(TEXT_VIEW);
+            state.widgets.attach_child(0, id).unwrap();
+        }
+        state.widgets.snapshot().unwrap();
+        state.widgets.root = None;
+        state.finish_event(0);
+        assert!(state.reusable.contains(&0));
+        assert!(!state.reusable.contains(&1));
+        assert!(!state.widgets.contains(1));
+        assert!(state.reusable.contains(&101));
+    }
 }

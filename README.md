@@ -6,9 +6,9 @@ The long-term goal is a Coherence-like experience. An Android app should launch 
 
 ## Current status
 
-DroidNest can import APK files and render a first frame for selected apps. Its Rust interpreter reads the manifest and the DEX containing the launcher. It runs a limited Android Application startup sequence and follows Activity redirects. The macOS host displays the resulting View tree in an independent window.
+DroidNest imports selected APKs, renders basic Android interfaces and dispatches supported button clicks to the APK. Its Rust interpreter reads the manifest and the DEX containing the launcher. It runs a limited Android Application startup sequence and follows Activity redirects. The macOS host displays the resulting View tree in an independent window.
 
-The [Kotlin Compose sample](samples/compose/) shows a preference value read during `Application.onCreate`. The [Java Views sample](samples/views/) reads shared application state through an Activity context and displays a TextView and Button. Both samples have been checked in macOS offscreen windows. Airhand 1.0.3 currently stops before its first Activity when it requests the Android native library `airhand_android`. See the [APK compatibility matrix](docs/compatibility-matrix.md) for reproduction steps and limitations.
+The [Kotlin Compose sample](samples/compose/) shows a preference value read during `Application.onCreate`. The [Java Views sample](samples/views/) reads shared application state through an Activity context and displays a TextView and Button. Both samples respond to native button clicks in macOS offscreen windows. The Kotlin example updates a captured MutableState and the Java example uses an OnClickListener. Airhand 1.0.3 currently stops before its first Activity when it requests the Android native library `airhand_android`. See the [APK compatibility matrix](docs/compatibility-matrix.md) for reproduction steps and limitations.
 
 Only `.apk` files are accepted in this milestone. Split and bundle containers (`.apks`, `.apkm`, `.xapk`) are recognized by the runtime package-kind primitive but are not inspectable yet.
 

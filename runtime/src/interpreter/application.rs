@@ -60,6 +60,7 @@ pub fn launch_apk(
 pub struct ActivitySession<'a> {
     loaded: &'a LoadedActivity,
     state: Option<Box<Execution>>,
+    pinned: usize,
 }
 
 impl<'a> ActivitySession<'a> {
@@ -68,10 +69,13 @@ impl<'a> ActivitySession<'a> {
     ) -> Result<(Self, String, ActivityExecution), InterpreterError> {
         let mut state = Box::<Execution>::default();
         let (name, execution) = begin_launch(loaded, &mut state)?;
-        let active = !execution.root_view.is_diagnostic() && state.widgets.has_actions();
+        state.pinned_array_slots = state.array_slots;
+        let active = !execution.root_view.is_diagnostic()
+            && (state.widgets.has_actions() || state.interactions.active());
         Ok((
             Self {
                 loaded,
+                pinned: state.objects.len(),
                 state: active.then_some(state),
             },
             name,
@@ -83,10 +87,18 @@ impl<'a> ActivitySession<'a> {
         let Some(mut state) = self.state.take() else {
             return Ok(None);
         };
+        state.spent = 0;
         // A failed callback may have partially mutated guest objects. Retire
         // the heap on failure rather than publishing or replaying those writes.
-        let update = super::widgets::click(&mut state, self.loaded, target)?;
-        if update.is_none() || state.widgets.has_actions() {
+        let update = if state.interactions.active() {
+            super::composition::interaction::click(&mut state, self.loaded, target)?
+        } else {
+            super::widgets::click(&mut state, self.loaded, target)?
+        };
+        if update.is_none() || state.widgets.has_actions() || state.interactions.active() {
+            if update.is_some() {
+                state.finish_event(self.pinned);
+            }
             self.state = Some(state);
         }
         Ok(update)

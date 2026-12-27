@@ -1,0 +1,87 @@
+import AppKit
+import DroidNestCore
+import Testing
+
+@testable import DroidNest
+
+// Opt in with the two Gradle-built samples and a specific runtime binary.
+// Use the same model input path as both SwiftUI windows without activating them.
+@MainActor
+struct InteractiveApkTests {
+  @Test(
+    .enabled(
+      if: ["DROIDNEST_RUNTIME_PATH", "DROIDNEST_VIEWS_APK", "DROIDNEST_COMPOSE_APK"].allSatisfy {
+        ProcessInfo.processInfo.environment[$0]?.isEmpty == false
+      }))
+  func twoSessionsDispatchIntoTheirOwnApks() async throws {
+    let directory = try TemporaryDirectory()
+    let sessions = RuntimeSessionCoordinator(
+      storageRootURL: directory.url.appendingPathComponent("data"))
+    defer { sessions.stopAll() }
+    let model = AppModel(
+      importer: ApkImporter(
+        inspector: RustRuntimeInspector(),
+        importsDirectory: directory.url.appendingPathComponent("Imports")),
+      sessionCoordinator: sessions,
+      artifactStore: ApkArtifactStore(fileURL: directory.url.appendingPathComponent("catalog.json"))
+    )
+    let delegate = DroidNestAppDelegate()
+    let env = ProcessInfo.processInfo.environment
+    for key in ["DROIDNEST_COMPOSE_APK", "DROIDNEST_VIEWS_APK"] {
+      let path = try #require(env[key])
+      delegate.application(NSApplication.shared, open: [URL(fileURLWithPath: path)])
+    }
+    delegate.configureOpenHandler { model.importPackages(from: .success($0), launchFirst: true) }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+    while model.isImporting && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(!model.isImporting)
+    let compose = try #require(
+      model.artifacts.first { $0.packageInfo.packageName == "dev.droidnest.sample" })
+    let java = try #require(
+      model.artifacts.first { $0.packageInfo.packageName == "dev.droidnest.views" })
+    let original = try #require(model.runtimeView(for: java.id))
+    let initial = try #require(model.runtimeView(for: compose.id))
+    guard case .column(let start, _, _) = original,
+      case .button("Continue", let javaID?) = start.last
+    else {
+      Issue.record("Missing Java button")
+      return
+    }
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: javaID), to: java.id)
+    guard case .column(let children, _, _) = model.runtimeView(for: java.id),
+      children.first == .text("Ready"), case .button("Back", .some) = children.last
+    else {
+      Issue.record("Java listener did not update the captured TextView and Button")
+      return
+    }
+    #expect(model.runtimeView(for: compose.id) == initial)
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: javaID), to: java.id)
+    #expect(model.runtimeView(for: java.id) == original)
+
+    let first = try composeTarget(in: initial, status: "Ready", label: "Continue")
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: first), to: compose.id)
+    let done = try #require(model.runtimeView(for: compose.id))
+    let next = try composeTarget(in: done, status: "Done", label: "Reset")
+    #expect(next != first)
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: first), to: compose.id)
+    #expect(model.runtimeView(for: compose.id) == done)
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: next), to: compose.id)
+    let restored = try #require(sessions.info(for: compose.id)?.rootView)
+    let restoredTarget = try composeTarget(in: restored, status: "Ready", label: "Continue")
+    #expect(restoredTarget != next)
+    #expect(model.runtimeView(for: java.id) == original)
+  }
+
+  private func composeTarget(in root: RuntimeViewNode, status: String, label: String) throws
+    -> UInt32
+  {
+    guard case .layout(.column(let nodes, _, _), _, _, _) = root,
+      case .row(let row, _, _) = nodes.last,
+      row.first == .text(status),
+      case .button(let current, let id?) = row.last, current == label
+    else { throw RustRuntimeSessionError.invalidResponse }
+    return id
+  }
+}

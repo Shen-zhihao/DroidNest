@@ -114,7 +114,13 @@ fn renders_compiler_generated_column_row_and_button() {
                     height: 4
                 },
                 BasicView::Row {
-                    children: vec![BasicView::text("Ready"), BasicView::button("Continue")],
+                    children: vec![
+                        BasicView::text("Ready"),
+                        BasicView::Button {
+                            text: "Continue".into(),
+                            target_id: Some(1)
+                        }
+                    ],
                     spacing: 8,
                     padding: 0,
                 }
@@ -133,6 +139,14 @@ fn renders_compiler_generated_column_row_and_button() {
 mod support;
 
 fn compose_program(callback: &[u16], label: &[u16]) -> droidnest_runtime::DexFile {
+    compose_program_with_action(callback, label, &[])
+}
+
+fn compose_program_with_action(
+    callback: &[u16],
+    label: &[u16],
+    action: &[u16],
+) -> droidnest_runtime::DexFile {
     use support::program::{Method, with_metadata};
     let types = [
         "LTest;", // 0
@@ -314,9 +328,18 @@ fn compose_program(callback: &[u16], label: &[u16]) -> droidnest_runtime::DexFil
             },
             external(7, "startReplaceGroup", &[8]),
             external(7, "endReplaceGroup", &[]),
+            Method {
+                owner: 6,
+                name: "invoke",
+                params: &[],
+                result: 33,
+                flags: 0x1041,
+                registers: 1,
+                body: action,
+            },
         ],
         &[(2, 17), (3, 18), (4, 18), (5, 18), (6, 19)],
-        &[(0, 33, "unknown", None)],
+        &[(0, 33, "unknown", None), (0, 1, "host", Some(9))],
     );
     droidnest_runtime::DexFile::parse(&bytes).unwrap()
 }
@@ -470,4 +493,130 @@ fn callbacks_cannot_replace_a_parent_group_with_their_own() {
     let mut child = vec![0x1072, 19, 3, 0x2072, 18, 0x43];
     child.extend(LABEL);
     assert!(direct_compose(&parent, &child).is_diagnostic());
+}
+
+fn interactive_compose(action: &[u16]) -> droidnest_runtime::LoadedActivity {
+    let dex = compose_program_with_action(COLUMN, LABEL, action);
+    droidnest_runtime::LoadedActivity {
+        dex_version: dex.version.clone(),
+        declared_method_count: dex.method_count,
+        package_name: "test".into(),
+        application_class: "android.app.Application".into(),
+        class_name: "Test".into(),
+        on_create_code_units: None,
+        dex,
+        resources: None,
+    }
+}
+
+#[test]
+fn compose_defers_the_erased_click_method_and_stops_after_failure() {
+    let loaded = interactive_compose(&[0xff]);
+    let (mut session, _, launch) = droidnest_runtime::ActivitySession::start(&loaded).unwrap();
+    let view = serde_json::to_value(launch.root_view).unwrap();
+    let target = view["children"][1]["children"][1]["targetId"]
+        .as_u64()
+        .expect("click ID") as u32;
+    assert!(matches!(
+        session.click(target),
+        Err(droidnest_runtime::InterpreterError::UnsupportedOpcode { opcode: 0xff, .. })
+    ));
+    assert_eq!(session.click(target).unwrap(), None);
+}
+
+#[test]
+fn compose_button_respects_explicit_disabled_and_default_enabled_masks() {
+    for (mask, enabled) in [(0x0c12, false), (0x4c12, true)] {
+        let mut loaded = interactive_compose(&[0x0012, 0x0011]);
+        let row = loaded
+            .dex
+            .classes
+            .iter_mut()
+            .find(|c| c.descriptor == "LRow;")
+            .unwrap();
+        let method = row
+            .methods
+            .iter_mut()
+            .find(|m| m.method_index == 10)
+            .unwrap();
+        let code = &mut method.code.as_mut().unwrap().instructions;
+        *code.iter_mut().find(|word| **word == 0x1212).unwrap() = 0x0212; // enabled = false
+        *code.iter_mut().find(|word| **word == 0x0c12).unwrap() = mask;
+        let (mut session, _, launch) = droidnest_runtime::ActivitySession::start(&loaded).unwrap();
+        let view = serde_json::to_value(&launch.root_view).unwrap();
+        let target = &view["children"][1]["children"][1]["targetId"];
+        assert_eq!(target.is_u64(), enabled, "{view}");
+        if enabled {
+            assert_eq!(
+                session.click(target.as_u64().unwrap() as u32).unwrap(),
+                Some(launch.root_view)
+            );
+        } else {
+            assert_eq!(session.click(1).unwrap(), None);
+        }
+    }
+}
+
+#[test]
+fn compose_rejects_invalid_erased_return_and_undeclared_static_writes() {
+    for body in [&[0x1012, 0x0011][..], &[0x0012, 0x0069, 0, 0x0011]] {
+        let loaded = interactive_compose(body);
+        let (mut session, _, _) = droidnest_runtime::ActivitySession::start(&loaded).unwrap();
+        assert!(session.click(1).is_err());
+    }
+}
+
+#[test]
+fn content_cannot_replace_the_activity_root_mid_render() {
+    let mut label = vec![0x206e, 1, 0x21];
+    label.extend(LABEL);
+    let result = direct_compose(COLUMN, &label);
+    assert!(
+        matches!(result,BasicView::Diagnostic{first_unsupported_operation:Some(ref op),..} if op=="LTest;->setContentView"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn click_can_replace_compose_content_with_text_through_a_typed_bridge() {
+    // Capture the attached ComposeView after its initial render. When clicked,
+    // the replacement content sees that host and renders just its title.
+    let mut loaded = interactive_compose(&[0x0062, 1, 0x0122, 2, 0x206e, 0, 0x10, 0x0012, 0x0011]);
+    for method in loaded
+        .dex
+        .classes
+        .iter_mut()
+        .flat_map(|class| &mut class.methods)
+    {
+        let code = method.code.as_mut().unwrap();
+        match method.method_index {
+            6 => {
+                code.instructions.pop();
+                code.instructions.extend([0x0069, 1, 0xe]);
+            }
+            8 => {
+                let mut content = vec![0x0062, 1, 0x0038, 2 + TITLE.len() as u16];
+                content.extend(TITLE);
+                content.extend(COLUMN);
+                code.instructions = content;
+            }
+            14 => {
+                code.instructions.splice(0..0, [0x011f, 7]);
+            }
+            20 => {
+                code.registers_size = 3;
+            }
+            _ => {}
+        }
+    }
+    let (mut session, _, launch) = droidnest_runtime::ActivitySession::start(&loaded).unwrap();
+    let target =
+        serde_json::to_value(launch.root_view).unwrap()["children"][1]["children"][1]["targetId"]
+            .as_u64()
+            .unwrap() as u32;
+    assert_eq!(
+        session.click(target).unwrap(),
+        Some(BasicView::text("Title"))
+    );
+    assert_eq!(session.click(target).unwrap(), None);
 }

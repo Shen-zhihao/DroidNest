@@ -300,3 +300,44 @@ fn oversized_response_returns_an_error_before_writing_any_snapshot_bytes() {
     assert!(error.get("view").is_none());
     assert_eq!(session.click(&id)["ack"]["handled"], false);
 }
+#[test]
+#[ignore = "requires samples/compose APK in DROIDNEST_COMPOSE_APK"]
+fn compose_click_executes_the_compiled_lambda_and_refreshes_its_state() {
+    let path = std::env::var_os("DROIDNEST_COMPOSE_APK").unwrap();
+    let mut session = Session::open(Path::new(&path));
+    let initial = session.start();
+    let row = |root: &Value| root["child"]["children"][2]["children"].clone();
+    let mut target = row(&initial)[1]["targetId"].clone();
+    assert!(target.is_u64(), "{initial}");
+    for (status, label) in [("Done", "Reset"), ("Ready", "Continue"), ("Done", "Reset")] {
+        let event = session.click(&target);
+        assert_eq!(event["ack"]["handled"], true, "{event}");
+        let children = row(&event["view"]);
+        assert_eq!(children[0]["text"], status);
+        assert_eq!(children[1]["text"], label);
+        assert_eq!(event["view"]["params"], initial["params"]);
+        let next = &children[1]["targetId"];
+        assert!(next.is_u64() && next != &target);
+        assert_eq!(session.click(&target)["ack"]["handled"], false);
+        target = next.clone();
+    }
+}
+
+#[test]
+#[ignore = "requires samples/compose APK in DROIDNEST_COMPOSE_APK"]
+fn many_individually_bounded_clicks_do_not_exhaust_the_launch_budget() {
+    let path = std::env::var_os("DROIDNEST_COMPOSE_APK").unwrap();
+    let loaded = droidnest_runtime::load_apk_activity(Path::new(&path)).unwrap();
+    let (mut session, _, execution) = droidnest_runtime::ActivitySession::start(&loaded).unwrap();
+    let mut view = execution.root_view;
+    for n in 0..300 {
+        let json = serde_json::to_value(&view).unwrap();
+        let row = &json["child"]["children"][2]["children"];
+        assert_eq!(row[0]["text"], if n % 2 == 0 { "Ready" } else { "Done" });
+        let target = row[1]["targetId"].as_u64().unwrap() as u32;
+        view = session
+            .click(target)
+            .unwrap_or_else(|e| panic!("click {} failed: {e:?}", n + 1))
+            .unwrap();
+    }
+}

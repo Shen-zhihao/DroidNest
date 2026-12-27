@@ -125,7 +125,7 @@ impl ComposeNodeBuilder {
 pub(crate) enum Container {
     Column,
     Row,
-    Button,
+    Button(Option<u32>),
 }
 
 #[derive(Default)]
@@ -239,13 +239,13 @@ impl Composition {
                 spacing,
                 padding: 0,
             },
-            Container::Button => {
+            Container::Button(target_id) => {
                 let mut children = children.into_iter();
                 let (Some(BasicView::Text { text }), None) = (children.next(), children.next())
                 else {
                     return false;
                 };
-                BasicView::button(text)
+                BasicView::Button { text, target_id }
             }
         };
         self.emit(match modifier {

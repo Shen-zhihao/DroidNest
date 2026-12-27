@@ -421,3 +421,36 @@ fn filled_arrays_validate_registers_and_feed_move_result_object() {
         "invalid_register"
     );
 }
+
+#[test]
+fn boxed_boolean_values_keep_their_runtime_type() {
+    use support::program::{Method, dex};
+    let bytes = dex(
+        &["LTest;", "V", "Z", "Ljava/lang/Boolean;"],
+        &[],
+        &[
+            Method {
+                owner: 0,
+                name: "onCreate",
+                params: &[],
+                result: 1,
+                flags: 1,
+                registers: 3,
+                body: &[
+                    0x1012, 0x1071, 1, 0, 0x000c, 0x0120, 3, 0x0139, 3, 0xff, 0x000e,
+                ],
+            },
+            Method {
+                owner: 3,
+                name: "valueOf",
+                params: &[2],
+                result: 3,
+                flags: 9,
+                registers: 0,
+                body: &[],
+            },
+        ],
+    );
+    let parsed = droidnest_runtime::DexFile::parse(&bytes).unwrap();
+    interpret_activity_on_create(&parsed, "Test").unwrap();
+}

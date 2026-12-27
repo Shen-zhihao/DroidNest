@@ -31,7 +31,8 @@
 - `runtime/src/dex.rs` reads DEX headers, tables, class data, methods, and code items.
 - `runtime/src/interpreter.rs` runs the supported minimal DEX instruction subset.
 - `runtime/src/interpreter/application.rs` runs bounded Android Application startup before the launcher, including Context and in-memory SharedPreferences. See `samples/views/` for a Java View APK.
-- `runtime/src/interpreter/composition.rs` follows a restricted initial Compose pass. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
+- `runtime/src/interpreter/widgets.rs` retains View identity and dispatches registered Java OnClickListener callbacks.
+- `runtime/src/interpreter/composition.rs` handles initial Compose content and restricted Kotlin Function0 button callbacks with mutableStateOf updates. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
 - `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
 - `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.
 
@@ -46,7 +47,7 @@ The runtime helper commands are `droidnest-runtime inspect <apk-path>` and `droi
 
 ## Current limits
 
-DroidNest currently targets the DEX containing the launcher, Apple Silicon, and a small instruction and View subset. General ART execution, cross-DEX linking, full Compose recomposition, native libraries, input dispatch, and broad APK compatibility remain future work.
+DroidNest currently targets the DEX containing the launcher, Apple Silicon, and a small instruction and View subset. General ART execution, cross-DEX linking, full Compose recomposition, native libraries, general Android input dispatch, and broad APK compatibility remain future work.
 
 ## License
 

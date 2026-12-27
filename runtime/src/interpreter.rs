@@ -1,6 +1,7 @@
 mod application;
 pub use application::{ActivitySession, ApplicationFailure, launch_apk};
 mod composition;
+mod event_heap;
 mod numeric;
 mod widgets;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +80,7 @@ const OP_INVOKE_INTERFACE_RANGE: u8 = 0x78;
 
 const VIEW_FACTORY_CLASS: &str = "Lcom/droidnest/runtime/ViewFactory;";
 const MAX_EXECUTION_INSTRUCTIONS: u32 = 100_000;
+const MAX_HEAP_OBJECTS: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionContext {
@@ -225,6 +227,7 @@ enum RegisterValue {
     DecorView,
     BoxedInt(i32),
     BoxedBoolean(bool),
+    MutableState(usize),
     Preferences(String),
     PreferenceEditor(usize),
     FieldUpdater(u32),
@@ -268,6 +271,7 @@ fn run_activity(
     state: &mut Execution,
 ) -> Result<ActivityExecution, InterpreterError> {
     state.widgets.root = None;
+    state.interactions.clear_content();
     state.activity = None;
     state.attached = None;
     state.next_activity_class = None;
@@ -356,9 +360,11 @@ fn run_activity(
                 Some(operation),
             )
         }
-        Ok(_) if state.widgets.root.is_some() => {
-            state.widgets.snapshot(state.widgets.root.unwrap(), 0)?
-        }
+        Ok(_) if state.widgets.root.is_some() => state.widgets.snapshot()?,
+        Ok(_) if state.interactions.active() => state
+            .root_view
+            .clone()
+            .ok_or(InterpreterError::ViewMissing)?,
         Ok(_) => state.root_view.take().unwrap_or_else(|| {
             BasicView::diagnostic(
                 "Activity 已启动",
@@ -377,6 +383,7 @@ fn run_activity(
 // Registers and captured fields copy handles, including for cyclic objects.
 #[derive(Default)]
 struct InstanceData {
+    array_slots: usize,
     fields: BTreeMap<u32, RegisterValue>,
     locale: Option<String>,
     items: Vec<RegisterValue>,
@@ -410,8 +417,11 @@ struct Execution {
     array_slots: usize,
     site: Site,
     objects: Vec<InstanceData>,
+    reusable: Vec<usize>,
+    pinned_array_slots: usize,
     root_view: Option<BasicView>,
     widgets: widgets::Widgets,
+    interactions: composition::interaction::Interactions,
     dispatching: bool,
     next_activity_class: Option<String>,
     composing: bool,
@@ -426,8 +436,11 @@ struct Execution {
 }
 impl Execution {
     fn allocate(&mut self, descriptor: &str) -> RegisterValue {
-        let id = self.objects.len();
-        self.objects.push(InstanceData::default());
+        let id = self.reusable.pop().unwrap_or_else(|| {
+            let id = self.objects.len();
+            self.objects.push(InstanceData::default());
+            id
+        });
         RegisterValue::Instance {
             class_name: descriptor.into(),
             id,
@@ -489,7 +502,7 @@ fn execute_method<'a>(
             opcode,
             depth: call_depth + state.app.suspended_frames,
         };
-        if state.spent >= MAX_EXECUTION_INSTRUCTIONS {
+        if state.spent >= MAX_EXECUTION_INSTRUCTIONS || state.objects.len() > MAX_HEAP_OBJECTS {
             return Err(InterpreterError::ExecutionLimit);
         }
         state.spent += 1;
@@ -556,6 +569,15 @@ fn execute_method<'a>(
                 }
                 let source = usize::from(instruction >> 8);
                 let value = get_register(&registers, source)?;
+                if state.dispatching {
+                    use RegisterValue::{Int, Object, Wide, WideHigh};
+                    match (opcode, &value) {
+                        (OP_RETURN_OBJECT, Int(0)) | (OP_RETURN, Int(_)) => {}
+                        (OP_RETURN_OBJECT, Int(_) | Wide(_) | WideHigh | Object)
+                        | (OP_RETURN, _) => return Err(InterpreterError::InvalidOperand),
+                        _ => {}
+                    }
+                }
                 if opcode == OP_RETURN_WIDE {
                     check_pair(&registers, source)?;
                 }
@@ -762,8 +784,8 @@ fn execute_method<'a>(
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let value = get_register(&registers, register)?;
                 if state.dispatching
-                    && let RegisterValue::Instance { class_name, .. } = value
-                    && !dex.is_subtype(&class_name, target)
+                    && !matches!(value, RegisterValue::Int(0))
+                    && !reference_matches(&value, dex, target)
                 {
                     return Err(InterpreterError::InvalidOperand);
                 }
@@ -782,18 +804,7 @@ fn execute_method<'a>(
                     ))
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let value = if opcode == OP_INSTANCE_OF {
-                    let matches = match source {
-                        RegisterValue::Instance { class_name, .. } => {
-                            dex.is_subtype(&class_name, ty)
-                        }
-                        RegisterValue::String(_) => matches!(
-                            ty,
-                            "Ljava/lang/String;"
-                                | "Ljava/lang/CharSequence;"
-                                | "Ljava/lang/Object;"
-                        ),
-                        _ => false,
-                    };
+                    let matches = reference_matches(&source, dex, ty);
                     RegisterValue::Int(i32::from(matches))
                 } else {
                     let RegisterValue::Int(size) = source else {
@@ -809,12 +820,12 @@ fn execute_method<'a>(
                     }
                     state.array_slots += size;
                     let array = state.allocate(ty);
-                    state
-                        .objects
-                        .last_mut()
-                        .unwrap()
-                        .items
-                        .resize(size, default_field_value(element));
+                    if let RegisterValue::Instance { id, .. } = array {
+                        state.objects[id].array_slots = size;
+                        state.objects[id]
+                            .items
+                            .resize(size, default_field_value(element));
+                    }
                     array
                 };
                 set_register(&mut registers, a, value)?;
@@ -848,6 +859,7 @@ fn execute_method<'a>(
                 state.array_slots += items.len();
                 let array = state.allocate(descriptor);
                 if let RegisterValue::Instance { id, .. } = array {
+                    state.objects[id].array_slots = items.len();
                     state.objects[id].items = items;
                 }
                 pending_result = Some(array);
@@ -978,7 +990,7 @@ fn execute_method<'a>(
                     application::initialize_class(dex, owner, resources, state, call_depth + 1)?;
                 }
                 if opcode >= OP_SPUT_START {
-                    if state.app.starting && field.access_flags.is_none() {
+                    if (state.app.starting || state.dispatching) && field.access_flags.is_none() {
                         return Err(InterpreterError::InvalidConstant);
                     }
                     state.statics.insert(idx, get_register(&registers, reg)?);
@@ -1025,7 +1037,7 @@ fn execute_method<'a>(
                         && matches!(field.name.as_str(), "TRUE" | "FALSE")
                     {
                         RegisterValue::BoxedBoolean(field.name == "TRUE")
-                    } else if state.app.starting {
+                    } else if state.app.starting || state.dispatching {
                         return Err(InterpreterError::InvalidConstant);
                     } else if opcode == OP_SGET_OBJECT
                         && state.composing
@@ -1513,6 +1525,15 @@ fn invoke_bridge(
         )?;
         return Ok(None);
     }
+    if is_static
+        && class_name == "Ljava/lang/Boolean;"
+        && method_name == "valueOf"
+        && return_type == "Ljava/lang/Boolean;"
+        && reference.parameter_types == ["Z"]
+        && let [RegisterValue::Int(value)] = arguments.as_slice()
+    {
+        return Ok(Some(RegisterValue::BoxedBoolean(*value != 0)));
+    }
     if dynamic
         && let [RegisterValue::BoxedBoolean(value)] = arguments.as_slice()
         && class_name == "Ljava/lang/Boolean;"
@@ -1654,8 +1675,10 @@ fn invoke_bridge(
                 return Ok(None);
             }
             "finish" => return Ok(None),
+            "setContentView" if state.composing => return Err(unsupported(reference, opcode)),
             "setContentView" => {
                 state.widgets.root = None;
+                state.interactions.clear_content();
                 match arguments.get(1) {
                     Some(RegisterValue::Instance { id, .. }) if state.widgets.contains(*id) => {
                         state.attached = None;
@@ -1745,7 +1768,10 @@ fn invoke_bridge(
                     }
                     state.array_slots += copy.len();
                     let array = state.allocate(class_name);
-                    state.objects.last_mut().unwrap().items = copy;
+                    if let RegisterValue::Instance { id, .. } = array {
+                        state.objects[id].array_slots = copy.len();
+                        state.objects[id].items = copy;
+                    }
                     return Ok(Some(array));
                 }
                 let out = &mut state.objects[*dest].items;
@@ -1873,6 +1899,34 @@ fn lookup_method<'a>(
         current = class.superclass.as_deref()?;
     }
     None
+}
+
+fn reference_matches(value: &RegisterValue, dex: &DexFile, ty: &str) -> bool {
+    match value {
+        RegisterValue::Composer => matches!(
+            ty,
+            "Landroidx/compose/runtime/Composer;" | "Ljava/lang/Object;"
+        ),
+        RegisterValue::Instance { class_name, .. } => dex.is_subtype(class_name, ty),
+        RegisterValue::String(_) => matches!(
+            ty,
+            "Ljava/lang/String;" | "Ljava/lang/CharSequence;" | "Ljava/lang/Object;"
+        ),
+        RegisterValue::BoxedBoolean(_) => {
+            matches!(ty, "Ljava/lang/Boolean;" | "Ljava/lang/Object;")
+        }
+        RegisterValue::BoxedInt(_) => matches!(
+            ty,
+            "Ljava/lang/Integer;" | "Ljava/lang/Number;" | "Ljava/lang/Object;"
+        ),
+        RegisterValue::MutableState(_) => matches!(
+            ty,
+            "Landroidx/compose/runtime/MutableState;"
+                | "Landroidx/compose/runtime/State;"
+                | "Ljava/lang/Object;"
+        ),
+        _ => false,
+    }
 }
 
 fn default_field_value(field_type: &str) -> RegisterValue {
