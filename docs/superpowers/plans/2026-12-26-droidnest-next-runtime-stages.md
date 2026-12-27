@@ -120,6 +120,8 @@ Compose preflight must use the Airhand call trace and record the first blocking 
 - [x] Dispatch verified Material 3 Button callbacks, refresh Activity-owned scalar state and reject stale target IDs. Exercise sustained interaction while preserving per-event limits.
 - [x] Support state created in the content callback with `remember`, including slot identity and disposal when a branch disappears.
 - [x] Assess the Android JNI dependencies required by Airhand before attempting native execution. Keep unsupported native calls as launch failures.
+- [x] Add optional JNI export and ELF dependency diagnostics to the real APK verifier and check both Airhand ABIs.
+- [ ] Validate a minimal JNI call on a controlled fixture in isolation before enabling any native execution for third-party APKs.
 
 ### Stage 4: Basic input and per-window services
 

@@ -115,6 +115,7 @@ pub enum InterpreterError {
     },
     ApplicationUnavailable(String),
     NativeLibrary {
+        caller: u32,
         operation: String,
         library: Option<String>,
     },

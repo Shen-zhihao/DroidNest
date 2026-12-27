@@ -6,10 +6,11 @@ use std::path::Path;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::apk::{InspectionError, open_apk_archive, read_manifest};
+use crate::apk::{InspectionError, open_apk_archive, package_info, read_manifest_info};
 use crate::dex::DexFile;
-use crate::manifest::{ManifestError, parse_manifest};
+use crate::manifest::ManifestInfo;
 use crate::resources::{ResourceError, ResourceTable, RuntimeResources};
+use crate::{ApkInfo, NativeProbe};
 
 const MAX_DEX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
@@ -206,15 +207,38 @@ impl ActivityLifecycle {
     }
 }
 
+/// Read package metadata, DEX and optional native diagnostics from the same
+/// open archive, even when a new APK replaces its path after the ready event.
+pub struct SessionApk {
+    pub info: ApkInfo,
+    pub activity: LoadedActivity,
+    pub native_probe: Option<NativeProbe>,
+}
+
+impl SessionApk {
+    pub fn open(path: &Path, report: bool) -> Result<Self, ActivityLoadError> {
+        let mut archive = open_apk_archive(path).map_err(ActivityLoadError::Package)?;
+        let manifest = read_manifest_info(&mut archive).map_err(ActivityLoadError::Package)?;
+        let info = package_info(&archive, &manifest);
+        let activity = load_activity(&mut archive, manifest)?;
+        Ok(Self {
+            info,
+            activity,
+            native_probe: report.then_some(NativeProbe(archive)),
+        })
+    }
+}
+
 pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadError> {
     let mut archive = open_apk_archive(path).map_err(ActivityLoadError::Package)?;
-    let manifest_bytes = read_manifest(&mut archive).map_err(ActivityLoadError::Package)?;
-    let manifest = parse_manifest(&manifest_bytes).map_err(|error| {
-        ActivityLoadError::Package(match error {
-            ManifestError::Invalid(detail) => InspectionError::ManifestInvalid(detail),
-            ManifestError::PackageNameMissing => InspectionError::PackageNameMissing,
-        })
-    })?;
+    let manifest = read_manifest_info(&mut archive).map_err(ActivityLoadError::Package)?;
+    load_activity(&mut archive, manifest)
+}
+
+fn load_activity(
+    archive: &mut ZipArchive<File>,
+    manifest: ManifestInfo,
+) -> Result<LoadedActivity, ActivityLoadError> {
     let class_name = manifest
         .launch_activity
         .ok_or(ActivityLoadError::LaunchActivityMissing)?;
@@ -228,7 +252,7 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
         } else {
             format!("classes{index}.dex")
         };
-        let Some(bytes) = read_dex(&mut archive, &name, remaining)? else {
+        let Some(bytes) = read_dex(archive, &name, remaining)? else {
             return Err(if index == 1 {
                 ActivityLoadError::DexMissing
             } else {
@@ -243,7 +267,7 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
         }
         index += 1;
     };
-    let resources = read_resources(&mut archive)?;
+    let resources = read_resources(archive)?;
     let class = dex
         .find_class(&descriptor)
         .ok_or_else(|| ActivityLoadError::ActivityClassMissing(class_name.clone()))?;

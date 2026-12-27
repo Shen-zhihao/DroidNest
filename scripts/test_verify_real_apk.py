@@ -9,7 +9,7 @@ import unittest
 
 
 class VerifyApkTests(unittest.TestCase):
-    def verify(self, view, *, changed_class=False, failed=False, startup=False):
+    def verify(self, view, *, changed_class=False, failed=False, startup=False, activity_native=False):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             apk = directory / "test.apk"
@@ -19,7 +19,7 @@ class VerifyApkTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'case "$1" in\n'
                 '  inspect) echo "$INSPECT" ;;\n'
-                '  session) cat >/dev/null; printf "%s\\n" "$EVENTS" ;;\n'
+                '  session) test "$5" = "--native-report" || exit 19; cat >/dev/null; printf "%s\\n" "$EVENTS" ;;\n'
                 "esac\n"
             )
             helper.chmod(0o700)
@@ -33,16 +33,24 @@ class VerifyApkTests(unittest.TestCase):
                     events.append({"event": "view", "view": view})
             if failed:
                 events.append({"event": "error", "error": {"code": "execution_limit"}})
-            if startup:
+            if startup or activity_native:
                 data["applicationClass"] = "test.App"
                 error = {
                     "code": "application_startup_failed",
+                    "nativeReport": {
+                        "library": "demo",
+                        "status": "not_packaged",
+                        "variants": [],
+                    },
                     "startup": {
                         "operation": "Ljava/lang/System;->loadLibrary",
                         "cause": "native_library_unsupported",
                         "phase": "onCreate",
                     },
                 }
+                if activity_native:
+                    del error["startup"]
+                    error["code"] = "native_library_unsupported"
                 events = [events[0], {"event": "error", "error": error}]
             events.append({"event": "stopped"})
             result = subprocess.run(
@@ -69,8 +77,17 @@ class VerifyApkTests(unittest.TestCase):
         self.assertEqual(report["applicationClass"], "test.App")
         self.assertEqual(report["startupFailure"]["phase"], "onCreate")
         self.assertEqual(report["firstUnsupportedOperation"], "Ljava/lang/System;->loadLibrary")
+        self.assertEqual(report["nativeReport"]["status"], "not_packaged")
+        self.assertEqual(report["nativeReport"]["library"], "demo")
         self.assertIsNone(report["activeActivity"])
         self.assertFalse(report["lifecycleComplete"])
+
+    def test_activity_native_failure_records_report_without_inventing_startup(self):
+        code, report = self.verify(None, activity_native=True)
+        self.assertEqual(code, 1)
+        self.assertIsNone(report["startupFailure"])
+        self.assertEqual(report["nativeReport"]["status"], "not_packaged")
+        self.assertEqual(report["firstUnsupportedOperation"], "Ljava/lang/System;->loadLibrary")
 
     def test_empty_tree_fails_acceptance(self):
         code, report = self.verify({"type": "empty"})
@@ -96,6 +113,7 @@ class VerifyApkTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["launchActivity"], "test.Main")
         self.assertEqual(report["activeActivity"], "test.Target")
+        self.assertIsNone(report["nativeReport"])
         self.assertNotEqual(self.verify(view, changed_class=True)[0], 0)
         self.assertNotEqual(self.verify(view, failed=True)[0], 0)
 

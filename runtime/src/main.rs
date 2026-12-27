@@ -7,13 +7,12 @@ use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
 };
 use droidnest_runtime::{
-    ActivityLifecycle, ActivitySession, ActivityState, RuntimeServiceState, inspect_apk,
-    load_apk_activity,
+    ActivityLifecycle, ActivitySession, ActivityState, RuntimeServiceState, SessionApk, inspect_apk,
 };
 
 const USAGE: &str = "\
 Usage: droidnest-runtime inspect <apk-path>
-       droidnest-runtime session <apk-path> [--storage-root <path>]
+       droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
        droidnest-runtime --help
        droidnest-runtime --version
 ";
@@ -48,29 +47,28 @@ fn main() -> ExitCode {
             }
         }
         Some("session") => {
-            let storage_root = match arguments.as_slice() {
-                [_, _, flag, path] if flag == "--storage-root" => Some(PathBuf::from(path)),
-                [_, _] => None,
+            let (storage_root, report) = match arguments.as_slice() {
+                [_, _] => (None, false),
+                [_, _, flag] if flag == "--native-report" => (None, true),
+                [_, _, flag, path] if flag == "--storage-root" => {
+                    (Some(PathBuf::from(path)), false)
+                }
+                [_, _, flag, path, probe]
+                    if flag == "--storage-root" && probe == "--native-report" =>
+                {
+                    (Some(PathBuf::from(path)), true)
+                }
                 _ => {
                     return print_response(
                         RuntimeResponse::failure(
                             "invalid_arguments",
-                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>]",
+                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]",
                         ),
                         2,
                     );
                 }
             };
-            if arguments.len() < 2 {
-                return print_response(
-                    RuntimeResponse::failure(
-                        "invalid_arguments",
-                        "usage: droidnest-runtime session <apk-path> [--storage-root <path>]",
-                    ),
-                    2,
-                );
-            }
-            run_session(PathBuf::from(&arguments[1]), storage_root)
+            run_session(PathBuf::from(&arguments[1]), storage_root, report)
         }
         _ => print_response(
             RuntimeResponse::failure(
@@ -82,18 +80,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
-    let info = match inspect_apk(&path) {
-        Ok(info) => info,
-        Err(error) => {
-            return print_session_event(
-                RuntimeSessionEvent::failure(error.code(), error.to_string()),
-                1,
-            );
-        }
-    };
-    let loaded_activity = match load_apk_activity(&path) {
-        Ok(activity) => activity,
+fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> ExitCode {
+    let SessionApk {
+        info,
+        activity: loaded_activity,
+        mut native_probe,
+    } = match SessionApk::open(&path, report) {
+        Ok(package) => package,
         Err(error) => {
             return print_session_event(
                 RuntimeSessionEvent::failure(error.code(), error.to_string()),
@@ -315,11 +308,17 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
                         }
                         continue;
                     }
+                    let probe = native_probe.take();
                     let (running, active_activity_class, execution) =
                         match ActivitySession::start(&loaded_activity) {
                             Ok(result) => result,
                             Err(error) => {
-                                let event = RuntimeSessionEvent::launch_failure(error);
+                                let diagnostics =
+                                    probe.and_then(|p| p.for_failure(&loaded_activity.dex, &error));
+                                let mut event = RuntimeSessionEvent::launch_failure(error);
+                                if let Some(payload) = &mut event.error {
+                                    payload.native_report = diagnostics;
+                                }
                                 launch_failure = Some(event.clone());
                                 if print_session_event(event, 0) != ExitCode::SUCCESS {
                                     return ExitCode::from(2);

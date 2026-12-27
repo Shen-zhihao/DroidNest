@@ -28,6 +28,7 @@
 - [x] Run a bounded Application startup sequence and share in-memory preferences across Activity redirects
 - [x] Render the first frame of the SDK-built Java Views and Kotlin Compose samples
 - [ ] Support general Android resources and multiple Activities
+- [x] Check packaged ELF variants, direct library dependencies and JNI export names after a blocked launch
 - [ ] Add JNI and selected `arm64-v8a` native libraries
 - [ ] Add app storage, clipboard, keyboard, mouse, and network
 - [x] Record verified APK results in the [compatibility matrix](compatibility-matrix.md)

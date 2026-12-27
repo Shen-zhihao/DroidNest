@@ -46,7 +46,11 @@ pub fn with_metadata(
         .collect::<Vec<_>>();
     strings.extend(signatures.iter().map(String::as_str));
     let classes = (0..types.len() as u16)
-        .filter(|&i| methods.iter().any(|m| m.owner == i && !m.body.is_empty()))
+        .filter(|&i| {
+            methods
+                .iter()
+                .any(|m| m.owner == i && (!m.body.is_empty() || m.flags & 0x100 != 0))
+        })
         .collect::<Vec<_>>();
     let mut dex = vec![0u8; 0x70];
     dex[..8].copy_from_slice(b"dex\n035\0");
@@ -114,7 +118,11 @@ pub fn with_metadata(
             }
         }
         align_vec(&mut dex, 4);
-        codes.push(dex.len() as u32);
+        codes.push(if m.body.is_empty() {
+            0
+        } else {
+            dex.len() as u32
+        });
         if !m.body.is_empty() {
             append_code_item(&mut dex, m.registers, words, m.body);
         }
@@ -136,7 +144,7 @@ pub fn with_metadata(
         let defined = methods
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.owner == owner && !m.body.is_empty())
+            .filter(|(_, m)| m.owner == owner && (!m.body.is_empty() || m.flags & 0x100 != 0))
             .collect::<Vec<_>>();
         let field_groups = [true, false].map(|is_static| {
             fields

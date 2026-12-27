@@ -22,10 +22,11 @@ if [[ ! -x "$swift_binary" ]]; then
   exit 1
 fi
 
-mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Helpers"
+mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Helpers" "$app_bundle/Contents/Resources/Licenses"
 cp "$swift_binary" "$app_bundle/Contents/MacOS/DroidNest"
 cp "$runtime_binary" "$app_bundle/Contents/Helpers/droidnest-runtime"
 cp "$project_root/macOS/Resources/Info.plist" "$app_bundle/Contents/Info.plist"
+cp "$project_root/runtime/third-party/elf-LICENSE-MIT" "$app_bundle/Contents/Resources/Licenses/"
 chmod +x "$app_bundle/Contents/MacOS/DroidNest" "$app_bundle/Contents/Helpers/droidnest-runtime"
 
 print "Packaged $app_bundle"

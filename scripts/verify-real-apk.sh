@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
     inspection = subprocess.run([binary, "inspect", apk], capture_output=True, text=True, timeout=60)
     inspect = json.loads(inspection.stdout)
     session = subprocess.run(
-        [binary, "session", apk, "--storage-root", directory / "storage"],
+        [binary, "session", apk, "--storage-root", directory / "storage", "--native-report"],
         input='{"command":"start_activity"}\n{"command":"shutdown"}\n',
         capture_output=True, text=True, timeout=60,
     )
@@ -79,9 +79,13 @@ with tempfile.TemporaryDirectory(prefix="droidnest-real-apk-") as tmp:
     view_event = next((e for e in events if e.get("event") == "view"), None)
     kind, operation = classify((view_event or {}).get("view"))
     errors = [e for e in events if e.get("event") == "error"]
-    startup = next((e["error"]["startup"] for e in errors if e.get("error", {}).get("startup")), None)
+    failure = errors[0].get("error", {}) if errors else {}
+    startup = failure.get("startup")
+    native_report = failure.get("nativeReport")
     if startup:
         operation = startup.get("operation")
+    elif native_report and failure.get("code") == "native_library_unsupported":
+        operation = "Ljava/lang/System;->loadLibrary"
     lifecycle = (
         order == ["ready", "activity", "view"] + ["activity"] * 5 + ["stopped"]
         and states == ["created", "started", "resumed", "paused", "stopped", "destroyed"]
@@ -94,6 +98,7 @@ result = {
     "ready": ready is not None,
     "applicationClass": data.get("applicationClass"),
     "startupFailure": startup,
+    "nativeReport": native_report,
     "launchActivity": launch,
     "activeActivity": names[0] if names else None,
     "dexVersion": data.get("activity", {}).get("dexVersion"),

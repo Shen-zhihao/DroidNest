@@ -8,6 +8,12 @@ pub struct RuntimeErrorPayload {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<crate::ApplicationFailure>,
+    #[serde(
+        default,
+        rename = "nativeReport",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub native_report: Option<crate::NativeReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +205,7 @@ impl RuntimeSessionEvent {
                 code: code.into(),
                 message: message.into(),
                 startup: None,
+                native_report: None,
             }),
             ack: None,
             clipboard: None,
@@ -307,6 +314,7 @@ impl RuntimeResponse {
                 code: code.into(),
                 message: message.into(),
                 startup: None,
+                native_report: None,
             }),
         }
     }

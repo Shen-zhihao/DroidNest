@@ -7,7 +7,7 @@ use std::path::Path;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::manifest::{ManifestError, parse_manifest};
+use crate::manifest::{ManifestError, ManifestInfo, parse_manifest};
 use crate::{ApkInfo, PackageKind};
 
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
@@ -85,7 +85,20 @@ impl std::error::Error for InspectionError {}
 
 pub fn inspect_apk(path: &Path) -> Result<ApkInfo, InspectionError> {
     let mut archive = open_apk_archive(path)?;
+    let manifest = read_manifest_info(&mut archive)?;
+    Ok(package_info(&archive, &manifest))
+}
 
+pub(crate) fn read_manifest_info(
+    archive: &mut ZipArchive<File>,
+) -> Result<ManifestInfo, InspectionError> {
+    parse_manifest(&read_manifest(archive)?).map_err(|error| match error {
+        ManifestError::Invalid(detail) => InspectionError::ManifestInvalid(detail),
+        ManifestError::PackageNameMissing => InspectionError::PackageNameMissing,
+    })
+}
+
+pub(crate) fn package_info(archive: &ZipArchive<File>, manifest: &ManifestInfo) -> ApkInfo {
     let abis = {
         let mut found_abis = BTreeSet::new();
         for name in archive.file_names() {
@@ -99,19 +112,13 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, InspectionError> {
         sort_abis(found_abis.into_iter().collect())
     };
 
-    let manifest_bytes = read_manifest(&mut archive)?;
-    let manifest = parse_manifest(&manifest_bytes).map_err(|error| match error {
-        ManifestError::Invalid(detail) => InspectionError::ManifestInvalid(detail),
-        ManifestError::PackageNameMissing => InspectionError::PackageNameMissing,
-    })?;
-
-    Ok(ApkInfo {
-        package_name: manifest.package_name,
+    ApkInfo {
+        package_name: manifest.package_name.clone(),
         version_code: manifest.version_code,
-        version_name: manifest.version_name,
+        version_name: manifest.version_name.clone(),
         abis,
-        permissions: manifest.permissions,
-    })
+        permissions: manifest.permissions.clone(),
+    }
 }
 
 pub(crate) fn open_apk_archive(path: &Path) -> Result<ZipArchive<File>, InspectionError> {
@@ -144,7 +151,7 @@ pub(crate) fn open_apk_archive(path: &Path) -> Result<ZipArchive<File>, Inspecti
     }
 }
 
-pub(crate) fn read_manifest(archive: &mut ZipArchive<File>) -> Result<Vec<u8>, InspectionError> {
+fn read_manifest(archive: &mut ZipArchive<File>) -> Result<Vec<u8>, InspectionError> {
     let mut manifest_entry = match archive.by_name("AndroidManifest.xml") {
         Ok(entry) => entry,
         Err(ZipError::FileNotFound) => return Err(InspectionError::ManifestMissing),

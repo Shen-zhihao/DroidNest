@@ -7,6 +7,7 @@ This crate is the platform-independent runtime core for DroidNest. It parses APK
 ```bash
 cargo run -- inspect /path/to/app.apk
 cargo run -- session /path/to/app.apk
+cargo run -- session /path/to/app.apk --native-report
 ```
 
 Inspection prints one JSON response envelope to stdout and never executes APK code:
@@ -35,6 +36,7 @@ Use `ActivitySession::start` to keep the guest heap available for button callbac
 - `src/interpreter/widgets.rs` preserves View identity and dispatches Android click listeners.
 - `src/interpreter/composition.rs` binds content callbacks and supports a limited state-driven refresh after a Kotlin button callback. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
 - `src/view.rs` defines the serializable basic View model.
+- `src/native.rs` adds optional read-only ELF and JNI diagnostics for blocked library requests during Application or Activity startup. The local macOS bundle includes the [elf crate license](third-party/elf-LICENSE-MIT).
 - `src/protocol.rs` defines the JSON response and session event envelopes.
 - `src/main.rs` implements the `droidnest-runtime` CLI.
 

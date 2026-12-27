@@ -42,15 +42,16 @@ pub(super) fn invoke(
             [RegisterValue::String(value)]
                 if name == "loadLibrary"
                     && (1..=128).contains(&value.len())
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
+                    && value.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+')
+                    }) =>
             {
                 Some(value.clone())
             }
             _ => None,
         };
         return Some(Err(InterpreterError::NativeLibrary {
+            caller: state.site.index,
             operation: format!("{owner}->{name}"),
             library,
         }));

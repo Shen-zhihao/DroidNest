@@ -6,7 +6,7 @@ The macOS host communicates with the Rust runtime through the `droidnest-runtime
 
 ```text
 droidnest-runtime inspect <apk-path>
-droidnest-runtime session <apk-path>
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
 ```
 
 - `inspect` writes exactly one JSON object to stdout.
@@ -50,7 +50,7 @@ Failure (exit code `1` for inspection errors, `2` for invalid arguments):
 ## Runtime session
 
 ```text
-droidnest-runtime session <apk-path>
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
 ```
 
 The session inspects the APK, selects the DEX containing the MAIN/LAUNCHER Activity and emits `ready`. Neither `inspect` nor `ready` executes Application code. The first `start_activity` initializes the Application, runs the supported Activity entry path and follows up to four redirects, including redirects to the same class. A successful launch emits `created`, one `view`, `started` and `resumed`. The Activity can still have a diagnostic View.
@@ -95,6 +95,37 @@ On startup failure the session emits an `error` with `error.startup`. There is n
 - Top-level startup codes are `application_class_missing`, `execution_limit` and `application_startup_failed`. The nested `cause` preserves the specific failure. The Swift host maps a native library failure to a localized message.
 - `phase` identifies `resolve`, `classInitializer`, `<init>`, `attachBaseContext`, `onCreate` or `queuedTask`. `operation` identifies the blocked operation. `method` names the executing method when available. `programCounter` is a DEX code-unit offset, `opcode` is a number and `depth` includes suspended initializers. These location fields may be null when no instruction ran.
 - `library` is optional and restricted to short library identifiers supplied to `System.loadLibrary`. Paths passed to `System.load` are omitted. Neither call loads native code.
+
+### Optional native library report
+
+The verifier passes `--native-report`. Normal macOS sessions leave it off. After a named `System.loadLibrary` request blocks Application or Activity startup, the runtime can add `error.nativeReport` to the original rejection. An Activity-level rejection keeps its `native_library_unsupported` code and omits `error.startup`. No guest code is loaded. `inspect` and `ready` remain unchanged.
+
+```json
+{
+  "library": "notes",
+  "classDescriptor": "Lcom/example/notes/Native;",
+  "declaredNativeMethods": 1,
+  "status": "present",
+  "variants": [
+    {
+      "abi": "x86_64",
+      "status": "inspected",
+      "dependencies": ["libc.so"],
+      "jniOnLoad": false,
+      "jniExports": 1,
+      "matches": [
+        {"method":"init","descriptor":"(Ljava/lang/String;)V","symbol":"Java_com_example_notes_Native_init"}
+      ]
+    }
+  ]
+}
+```
+
+The report looks for direct `lib/<abi>/lib<library>.so` members. The top-level status is `present`, `not_packaged` or `limit_exceeded`. The ABI status can be `inspected`, `invalid_elf`, `abi_mismatch`, `unsupported_abi`, `metadata_unavailable`, `unreadable` or `limit_exceeded`. A missing packaged library may be supplied by Android at runtime.
+
+An inspected variant reports direct `DT_NEEDED` entries, whether it exports `JNI_OnLoad` and the count of visible `Java_` functions. The runtime compares short and signature-qualified JNI names with native declarations in the class that issued the load request. Name matches are candidates only. They do not prove calling convention compatibility, dynamic registration or successful execution.
+
+The probe reads the same open ZIP used for the launcher DEX. It examines up to eight variants with separate limits on compressed input and decompressed output, each 32 MiB per library and 64 MiB in total. It requires little-endian ELF metadata and readable dynamic sections. Limits on tables, strings and matches keep the report bounded. A rejected launch remains rejected regardless of the diagnostic result.
 
 ### Activity events
 

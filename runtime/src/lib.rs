@@ -11,6 +11,7 @@ mod dex;
 mod interpreter;
 mod layout;
 mod manifest;
+mod native;
 mod package;
 pub mod protocol;
 mod resources;
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use activity::{
     ActivityLifecycle, ActivityLifecycleError, ActivityLoadError, ActivityState, LoadedActivity,
-    load_apk_activity,
+    SessionApk, load_apk_activity,
 };
 pub use apk::{InspectionError, inspect_apk};
 pub use compose::{ComposeBridge, ComposeNodeBuilder};
@@ -33,6 +34,7 @@ pub use interpreter::{
     interpret_activity_on_create, interpret_activity_on_create_with_resources, launch_apk,
 };
 pub use layout::{LayoutError, inflate_layout};
+pub use native::{NativeProbe, NativeReport};
 pub use package::PackageKind;
 pub use resources::{ResourceError, ResourceTable, RuntimeResources};
 pub use services::{RuntimeServiceState, StorageError};
