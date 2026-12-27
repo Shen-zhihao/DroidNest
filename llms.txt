@@ -39,6 +39,9 @@
 - `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
 - `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.
 
+- [Local image-free APK engine](engine/README.md) uses dex2jar, Robolectric and unidbg for a hash-pinned Airhand build on Apple Silicon. Finder double-click, first frame, taps, keyboard and language switching have been verified. Online login and remote control are open.
+- [Implementation plan](docs/superpowers/plans/2026-12-27-airhand-image-free-runtime.md) tracks the separate lightweight interpreter and local engine checks.
+
 ## Quick start
 
 ```bash

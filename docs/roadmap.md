@@ -39,6 +39,17 @@
 - [x] Support positional `remember`, scalar keys and removal of conditional state
 - [ ] Support explicit movable groups and `rememberSaveable` across Activity recreation
 
+## Local Android engine
+
+- [x] Verify the original Airhand Application and its real ARM64 initialization in the same launch.
+- [x] Render the login page, input digits, validate the form and recreate the Activity on language change.
+- [x] Verify Finder installation, reopening and shutdown on the Mac desktop.
+- [x] Test session-scoped keys and an opt-in outbound TCP 443 policy with synthetic inputs.
+- [ ] Verify sign-in, credential lifecycle, native relay and remote desktop with a dedicated account and test device.
+- [ ] Audit dependency redistribution, signing, sandbox portability and independent APK compatibility before release.
+
+See the [engine plan](superpowers/plans/2026-12-27-airhand-image-free-runtime.md) for evidence.
+
 ## Explicit non-goals for the first release
 
 - Full Android system emulation

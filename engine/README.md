@@ -1,7 +1,7 @@
 # macOS engine validation
 
-This is a development worker for a single hash-pinned APK. The Swift app and
-the default Rust interpreter do not select this worker. Do not point its class
+This is a development worker for a single hash-pinned APK. The app packaged with
+`--local-engine` selects it only after verifying the exact APK digest. Do not point its class
 path at an untrusted directory. Do not run guest tests via a bare JVM or Gradle.
 
 Use JDK 21 and Gradle 8.11.1 on Apple Silicon. Build dependencies on the host
@@ -23,7 +23,7 @@ The native probe resolves the original ELF in the ARM64 guest, checks JNI entry,
 pending exceptions and return PC, counts log writes without exporting log text,
 and compares a separate exported integer result with the APK's implementation.
 The offline interface enumeration service reports permission denied. The
-worker currently handles the two static signatures exercised by the probe.
+worker supports six static JNI signatures including controller handles and strings.
 
 ## Component inventory
 
@@ -35,7 +35,7 @@ objects, framework resources and Java runtime before distributing any engine.
 - [Unicorn](https://github.com/unicorn-engine/unicorn) includes GPL-2.0 code.
   The software CPU backend and its transitive components stay local to this
   experiment pending distribution review.
-- The development JDK comes from the machine. No JRE or Android image is shipped.
+- The local build uses jlink to include JDK 21 modules. The JRE license files remain in the local bundle. No Android system image is used.
 
 ## Application startup check
 
@@ -64,3 +64,35 @@ to exercise the original login screen. At 400 × 760 and 160 dpi the test
 checks rendered pixels for the login button and validation border, types
 three test digits in the phone field, opens the language popup and closes
 it with Back. It does not request an SMS or submit credentials.
+
+## Local desktop build
+
+Set `GRADLE` to the Gradle executable if it is not on PATH. Build on Apple
+Silicon using a JDK 21 installation with jlink and the macOS sandbox tools.
+The output must be a new path.
+
+```sh
+./scripts/package-macos-app.sh --local-engine "$HOME/Applications/DroidNest.app"
+export DROIDNEST_ENGINE_RUNTIME="$HOME/Applications/DroidNest.app/Contents/Helpers/droidnest-runtime"
+python3 -B scripts/test_airhand_engine.py
+DROIDNEST_RUNTIME_PATH="$DROIDNEST_ENGINE_RUNTIME" ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
+```
+
+The separate probe `python3 -B engine/run.py engine/build/engine controller "$DROIDNEST_AIRHAND_APK"`
+checks the original disconnected controller paths. It contains no account,
+SMS request or remote connection. The key service test uses synthetic data.
+
+```sh
+export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+export DROIDNEST_ENGINE_TEST_CLASSES="$PWD/engine/build/engine"
+cargo test --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_keystore -- --ignored
+python3 -B engine/run.py engine/build/engine net offline
+# Optional network policy probe. This sends an HTTPS HEAD to Maven Central.
+python3 -B engine/run.py engine/build/engine net web
+```
+
+The packaged worker starts offline. Selecting web mode explicitly restarts the
+app, clears session data and allows outbound TCP port 443 for that run. This
+does not guarantee account login or a working relay. Never use production
+credentials in an experimental build. The development sandbox and local
+ad-hoc signature are for validation on the build machine.

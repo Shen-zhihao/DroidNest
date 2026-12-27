@@ -6,7 +6,7 @@ The macOS host communicates with the Rust runtime through the `droidnest-runtime
 
 ```text
 droidnest-runtime inspect <apk-path>
-droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
 ```
 
 - `inspect` writes exactly one JSON object to stdout.
@@ -50,7 +50,7 @@ Failure (exit code `1` for inspection errors, `2` for invalid arguments):
 ## Runtime session
 
 ```text
-droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report]
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
 ```
 
 The session inspects the APK, selects the DEX containing the MAIN/LAUNCHER Activity and emits `ready`. Neither `inspect` nor `ready` executes Application code. The first `start_activity` initializes the Application, runs the supported Activity entry path and follows up to four redirects, including redirects to the same class. A successful launch emits `created`, one `view`, `started` and `resumed`. The Activity can still have a diagnostic View.
@@ -329,25 +329,24 @@ Session-only error codes are `unsupported_command` for an unknown JSON command, 
 
 ## Host discovery
 
-The macOS host locates the runtime executable in this order:
+An installed application uses only `Contents/Helpers/droidnest-runtime` in its own bundle. An absent, non-executable or external symlinked helper fails discovery. Outside a packaged application, development discovery follows this order.
 
 1. `DROIDNEST_RUNTIME_PATH`, when set and non-empty. An unusable override is authoritative and reports the runtime as unavailable.
-2. Bundled helper locations inside the host app bundle: `Contents/Helpers/droidnest-runtime`, `Contents/Resources/droidnest-runtime`, then the bundle root.
+2. Helper locations inside a non-app development bundle, in order of Helpers, Resources, then the bundle root.
 3. Development builds found by walking up to eight parent directories from the host executable and the current working directory, checking `runtime/target/release/droidnest-runtime` and `runtime/target/debug/droidnest-runtime`. When several exist, the most recently modified executable wins.
 
 ## Experimental ARM64 worker
 
 A development build may use a separate JVM for the pinned APK. The worker
-executes without network access. It owns Android objects, the paused main
+starts offline by default. It owns Android objects, the paused main
 looper, Choreographer and the ARM64 guest for one session. Guest logs never
 share the binary output stream. The worker emits a frame after startup and
-after each accepted input. It accepts ASCII lines `tap X Y`, `key NAME` and
+after each accepted input. It accepts ASCII lines `tap X Y`, `key NAME`, `refresh` and
 `stop` over a private pipe. The parent has at most one outstanding request.
 Each reply has big endian 32-bit sequence (starts at one), cumulative JNI
 calls and PNG length, then that many bytes of PNG data. The PNG limit is
 655,360 bytes. The parent rejects a sequence gap, corrupt header or short
-read. The frame clock advances during capture and input. The worker does not
-stream idle animations or run network operations in the background.
+read. The frame clock advances during capture and input. Offline windows request frames on input. Web sessions request a refresh every 500 ms so posted responses can reach the UI.
 
 The macOS development bundle can contain `Contents/Resources/AndroidEngine`
 and `Contents/Resources/Java`. The helper selects the worker only for the
@@ -360,3 +359,26 @@ returns the next frame and echoes requestId. The host scales taps relative
 to the visible image. Key-up, shortcuts and unsupported keys are unhandled.
 The worker has separate deadlines for translation, startup and input.
 A worker failure is terminal. It cannot retry on the interpreter.
+
+### Permission and state boundaries
+
+Only a separate explicit start with `--web-session` allows TCP connections to
+port 443 and DNS resolution in the pinned Android worker. The scope is by
+port, not by domain. The converter stays offline. Other APKs receive
+`engine_access_denied` for this option. The desktop app requests confirmation,
+restarts the worker and forgets the grant when the session stops.
+
+The Rust helper creates a private directory and calculates the approved
+digest before reporting ready. Only the verified snapshot is inspected and
+converted on the engine path. A failure to prepare the copy returns
+`engine_snapshot_failed`. Worker failures use `engine_startup_failed`,
+`engine_input_failed` or `engine_shutdown_failed`. A failed shutdown cannot
+produce a successful `destroyed` transition.
+
+The session-scoped AndroidKeyStore subset connects to a separate local
+Unix socket. Its AES-256-GCM keys live in the Rust process and the guest
+uses opaque handles. The single-part operation limits are 64 KiB of data
+and 1 KiB of authenticated context. No guest keys are saved to disk.
+Closing a session discards its credentials and preferences. Hardware-backed
+keys, attestation, persistent account restoration and general Android
+Keystore behavior remain unsupported.

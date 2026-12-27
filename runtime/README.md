@@ -2,6 +2,12 @@
 
 This crate is the platform-independent runtime core for DroidNest. It parses APK archives and compiled `AndroidManifest.xml` files, and exposes them to the macOS host through the `droidnest-runtime` CLI. The crate has no dependency on AppKit, SwiftUI, or macOS window types.
 
+The optional [development engine](../engine/README.md) is selected by the
+packaged helper for a single verified Airhand build. A CLI built with
+Cargo alone retains the bounded interpreter and its original negative
+launch test. See [the session protocol](../docs/runtime-protocol.md#experimental-arm64-worker)
+for the frame transport and per-launch permissions.
+
 ## Usage
 
 ```bash

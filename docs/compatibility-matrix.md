@@ -1,6 +1,6 @@
 # APK Compatibility Matrix
 
-Four SDK-built APKs rendered a first frame and responded to button clicks. Airhand stopped during Application initialization. All five APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
+Four SDK-built APKs rendered a first frame and responded to button clicks. Airhand reached its real Compose login screen through the local engine. The lightweight interpreter still stops during Application initialization. All five APKs passed signature verification with `apksigner verify`. The verifier inspected the original files read-only, the helper exited normally after shutdown and the temporary storage checks passed.
 
 | APK | Package / version | Launcher | DEX containing Application and Activity | Session result | macOS host |
 | --- | --- | --- | --- | --- | --- |
@@ -8,7 +8,8 @@ Four SDK-built APKs rendered a first frame and responded to button clicks. Airha
 | [Java Views](../samples/views) | `dev.droidnest.views` / `1.0` | `dev.droidnest.views.MainActivity` | `037`, `classes2.dex` | `rendered`, vertical LinearLayout with package name and `Continue` | Verified in a second offscreen Activity window |
 | [NDK JNI counter](../samples/jni) | `dev.droidnest.counter` / `1.0` | `dev.droidnest.counter.MainActivity` | `037`, `classes2.dex` | `rendered`, initial value 13 and two working step buttons | File-open handler, offscreen mouse events and catalog reload verified |
 | [NDK JNI strings](../samples/strings) | `dev.droidnest.strings` / `1.0` | `dev.droidnest.strings.MainActivity` | `037`, `classes2.dex` | `rendered`, seven initial JNI calls and a Unicode message | Offscreen mouse clicks, repeated open and catalog restart verified |
-| Airhand release | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | `application_startup_failed`, no active Activity or View | Reported an unsupported Android native library and released the session |
+| Airhand release, local engine | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | `rendered`, 400 × 760 login page, complete lifecycle | Finder cold start, existing window reuse, keyboard and language switch verified |
+| Airhand release, lightweight | `app.likedesk.pro.test` / `1.0.3` | `app.airhand.android.ui.MainActivity` | `037`, `classes.dex` | `application_startup_failed`, no active Activity or View | Reported an unsupported Android native library and released the session |
 
 ## What ran
 
@@ -16,7 +17,7 @@ Four SDK-built APKs rendered a first frame and responded to button clicks. Airha
 - The Kotlin sample writes `Ready` to an in-memory preference, reads it back into the Application instance and displays that field through a Compose content callback. The measured tree has 20 dp padding, 12 dp column spacing, a 4 dp spacer and 8 dp row spacing. The button label comes from its content callback. The compiled content uses `remember { mutableStateOf(false) }` and a `remember(done)` label. Clicking `Continue` shows `Done`, `Reset` and `Details`. Clicking `Details` changes the label to `Completed` and the secondary button to `Hide`. After resetting and re-entering the branch, details start collapsed. Stale target IDs are ignored. The older Activity-owned state sample still launches.
 - The Java sample reads the package name and ready flag through the Activity base context. The button label checks Application identity and the separation of the two base contexts. Two independent 420 × 560 point AppKit windows rendered through Swift import, the packaged helper and `ActivityWindowView`. AppKit mouse events sent to the Java window's SwiftUI button ran the APK's anonymous `OnClickListener`. The first click changed the title and button to `Ready` and `Back`. A second click restored the original values. The Compose session stayed unchanged. The previous Java build without a listener produced no click target.
 - The JNI counter uses the default Application. Its Activity initializes `libcounter.so` and calls two overloaded static methods. The session emitted a complete lifecycle and a rendered View with `interpretedJniCalls: 1`. AppKit clicks produced `13 → 20 → 13 → 6 → -1 → 6`. Reopening the same APK kept 6. Starting a fresh session from the catalog restored 13.
-- Airhand SHA-256 `22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c` reached `app.airhand.android.AirhandApp.onCreate`. Its call to `Native.init` triggers `Lapp/airhand/android/core/Native;-><clinit>`. PC 9, opcode `0x71` invokes `Ljava/lang/System;->loadLibrary` for `airhand_android`. The APK contains `libairhand_android.so` for both listed ABIs. The runtime reports `native_library_unsupported` before any Activity, with `ready → error → stopped`. The helper exits 0 and the verifier exits 1 as expected for a blocked launch.
+- On the lightweight interpreter, Airhand SHA-256 `22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6bfbba6b6c` reached `app.airhand.android.AirhandApp.onCreate`. Its call to `Native.init` triggers `Lapp/airhand/android/core/Native;-><clinit>`. PC 9, opcode `0x71` invokes `Ljava/lang/System;->loadLibrary` for `airhand_android`. The APK contains `libairhand_android.so` for both listed ABIs. The runtime reports `native_library_unsupported` before any Activity, with `ready → error → stopped`. The helper exits 0 and the verifier exits 1 as expected for a blocked launch.
 - DroidNest matched all 26 native declarations of `Lapp/airhand/android/core/Native;` to candidate JNI exports in each ABI. Neither library exports `JNI_OnLoad`. The Android NDK `llvm-readelf` tool independently confirmed both export lists and direct dependencies via a read-only pipe. Each exports `Java_app_airhand_android_core_Native_init` and declares `liblog.so`, `libdl.so`, `libm.so` and `libc.so` as dynamic dependencies. The ABI and symbol are present. Executing them requires an Android-compatible native environment and a JNI bridge. The test did not load the library.
 - The separate Activity-only regression still exercises Airhand MainActivity and TvActivity up to `LE1/g;->b`, PC 141, opcode `0x62`. Those probes omit Application initialization and encounter the uninitialized `AirhandApp.m`. They provide no evidence of a working Airhand screen.
 - The Compose sample declares ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`. Airhand declares `arm64-v8a` and `x86_64`. The Java Views sample has no native ABI entries. Both NDK samples package only `arm64-v8a`. Their function bytes are input to a Rust interpreter. No library is loaded by macOS.
@@ -55,7 +56,7 @@ The Release helper handled 10,000 sequential click requests for each sample. Eac
 
 A local Swift harness delivered the two signed sample APKs to `DroidNestAppDelegate` via the URL and filename callbacks before the handler was installed. Both requests reached separate sessions through the packaged helper. Reopening identical content preserved a session clipboard value. A missing input left the active session alone. A test copy with a valid sample manifest and no DEX failed its automatic update. The catalog, original session clipboard and both running sessions survived. Importing the other build of the same package retired the replaced session and copy. A fresh model loaded the two records from a temporary catalog and reopened the previously installed Compose build.
 
-These checks called the AppKit delegate directly. Actual Finder double-click routing and the system default application setting remain unverified.
+These sample checks called the delegate directly. A separate desktop run used Finder with the original Airhand APK. With DroidNest registered for APKs and the app quit, double-clicking installed a copy with the same SHA-256 and opened the login screen. Switching to English recreated the Activity. Another double-click kept that window and its language. Quitting and double-clicking reused the installed artifact ID and opened a fresh Chinese login screen. Command-W closed the Activity and released its worker. The pre-existing unrelated catalog entry remained intact.
 
 ## Reproduce
 
@@ -71,6 +72,9 @@ export DROIDNEST_JNI_APK="$PWD/samples/jni/build/outputs/apk/debug/jni-debug.apk
 export DROIDNEST_COMPOSE_APK="$PWD/samples/compose/build/outputs/apk/debug/sample-debug.apk"
 export DROIDNEST_VIEWS_APK="$PWD/samples/views/build/outputs/apk/debug/views-debug.apk"
 export DROIDNEST_AIRHAND_APK=/absolute/path/to/Airhand-1.0.3-release.apk
+export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+gradle --no-daemon -p engine assembleEngine
+export DROIDNEST_ENGINE_TEST_CLASSES="$PWD/engine/build/engine"
 cargo test --locked --manifest-path runtime/Cargo.toml -- --include-ignored
 cargo build --release --locked --manifest-path runtime/Cargo.toml
 DROIDNEST_RUNTIME_PATH="$PWD/runtime/target/release/droidnest-runtime" swift test --package-path macOS --filter 'InteractiveApkTests|JniCounterTests'
@@ -79,15 +83,17 @@ python3 -B scripts/test_verify_real_apk.py
 ./scripts/verify-real-apk.sh "$DROIDNEST_VIEWS_APK"
 ./scripts/verify-real-apk.sh "$DROIDNEST_JNI_APK"
 ./scripts/verify-real-apk.sh "$DROIDNEST_STRINGS_APK"
-# Expected exit 1 until the native library dependency is supported.
-./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
+# Use the local engine for the positive acceptance path.
+export DROIDNEST_ENGINE_RUNTIME="$HOME/Applications/DroidNest.app/Contents/Helpers/droidnest-runtime"
+DROIDNEST_RUNTIME_PATH="$DROIDNEST_ENGINE_RUNTIME" ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"
+python3 -B scripts/test_airhand_engine.py
 ```
 
-Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs. Build all four current samples before running the interactive tests in `runtime/tests/input.rs`. The opt-in Swift tests import the APKs with a temporary catalog and dispatches clicks through the same AppModel used by SwiftUI. Set `DROIDNEST_RUNTIME_PATH` and the corresponding sample APK paths to enable them. The shell verifier checks startup and shutdown without sending clicks. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. The verifier now requires `viewKind: rendered` in addition to a complete lifecycle. A diagnostic, blank text or a layout without visible controls exits 1. Compare actual controls and interaction separately. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
+Run `cargo test --locked --manifest-path runtime/Cargo.toml` for self-contained tests. The ignored tests require local APKs and the key service test classes. Build all four current samples before running the interactive tests in `runtime/tests/input.rs`. The opt-in Swift tests import the APKs with a temporary catalog and dispatches clicks through the same AppModel used by SwiftUI. Set `DROIDNEST_RUNTIME_PATH` and the corresponding sample APK paths to enable them. The shell verifier checks startup and shutdown without sending clicks. The verifier builds a temporary release helper unless `DROIDNEST_RUNTIME_PATH` points to an executable. The verifier now requires `viewKind: rendered` in addition to a complete lifecycle. A diagnostic, blank text or a layout without visible controls exits 1. Compare actual controls and interaction separately. A standalone Spacer yields `layoutOnly`. A startup failure has `startupFailure`, `viewKind: missing` and `lifecycleComplete: false`.
 
 ## Limits
 
-The launcher and custom Application must live in the same DEX. There is no ART, general cross-DEX linking, split APK loading, Android system image, general JNI environment or full Compose state engine. Preferences last for one launch. Keyboard and raw pointer events cover transport only. These checks did not exercise Finder defaults, live keyboard focus, network, audio, camera or background services.
+For the Rust loader, the launcher and custom Application must live in the same DEX. There is no ART, general cross-DEX linking, split APK loading, Android system image, general JNI environment or full Compose state engine. Preferences last for one launch. The lightweight interpreter only transports raw keys and pointer events. The experimental worker supports taps and a limited keyboard. Audio, camera, background services and authenticated sessions have not been verified.
 
 ## Isolated JVM startup
 
@@ -107,3 +113,33 @@ The independent frame test rendered the original Compose login page at
 phone field displayed the three typed digits. The language popup showed
 简体中文 and English and closed on Back. No SMS, login, live connection or
 remote control was exercised.
+
+## Online acceptance remains open
+
+The original JNI controller rejected an empty configuration. For an unused
+64-bit handle, it returned the `notConnected` error, no queued event and a
+normal stop. These are disconnected-path tests. No relay login or remote
+input was attempted. The session key test used only synthetic records and
+confirmed that the guest receives a handle, authenticated data can be read,
+a mismatched context is rejected and deletion invalidates the handle.
+The optional web policy was tested separately with a dependency repository.
+There was no SMS request or account login. Remote control also requires
+native transport, media, permissions and a consenting test device.
+
+### Local build and test scope
+
+The complete local engine was retested using the installed helper. A cold
+session produced frame 1 in 9.42 seconds on one Apple Silicon Mac. After
+30 alternating popup and Back requests the resident size of the worker
+was about 558 MiB. The point sample after three seconds of idle time was
+0.0% CPU. These are single-run observations. An injected JVM process exit
+returned `engine_shutdown_failed` and no successful lifecycle completion.
+The helper removed its work directory.
+
+Finder tests covered the local builds before the final session-key and
+network-control changes. On the final build Launch Services still selected
+DroidNest, the Swift file-open test and the installed helper completed, and
+the four sample APKs rendered. The Mac locked during the final desktop
+recheck. The web confirmation dialog, Dock pinning, live relay and media
+paths have not been accepted. Changing language survives an Activity
+recreation inside a session. It currently resets on a fresh launch.

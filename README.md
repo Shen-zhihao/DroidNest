@@ -10,7 +10,9 @@ DroidNest imports selected APKs, renders basic Android interfaces and dispatches
 
 The [Kotlin Compose sample](samples/compose/) shows a preference value read during `Application.onCreate`. The [Java Views sample](samples/views/) reads shared application state through an Activity context and displays a TextView and Button. The [NDK counter](samples/jni/) calls two static JNI integer functions from a bundled Android library. The [JNI strings sample](samples/strings/) passes Unicode through the Android JNI function table and checks object identity. All four samples respond to native button clicks in macOS offscreen windows. The Kotlin example uses `remember`, a Boolean key and a conditional details panel. The Java example updates a TextView through an OnClickListener.
 
-The JNI subset interprets bounded ARM64 integer and string functions without loading guest libraries into macOS. Airhand 1.0.3 currently stops before its first Activity when it requests the Android native library `airhand_android`. See the [APK compatibility matrix](docs/compatibility-matrix.md) for reproduction steps and limitations.
+The optional [local Android engine](engine/README.md) has been tested with one original Airhand 1.0.3 APK. Double-clicking the APK in Finder installed it and opened its Compose login page in a native Mac window. Form validation, keyboard input, language changes and reopening the same window worked. Account sign-in, live device connections and remote control remain unverified. The lightweight Rust interpreter still reports the original native library limitation for that APK. See the [compatibility matrix](docs/compatibility-matrix.md) for the exact build and verification steps.
+
+The local engine uses dex2jar, Robolectric and unidbg in isolated processes. It runs without an Android system image or an Android OS virtual machine. The engine translates ARM64 instructions in software. It needs no AVD or emulator desktop. The experimental path is restricted to the reviewed APK digest.
 
 Only `.apk` files are accepted in this milestone. Split and bundle containers (`.apks`, `.apkm`, `.xapk`) are recognized by the runtime package-kind primitive but are not inspectable yet.
 
@@ -50,9 +52,17 @@ The packaging script builds both Release executables and assembles a local app b
 open dist/DroidNest.app
 ```
 
+For the Airhand experiment, install Gradle 8.11.1 and JDK 21 for the **build** and choose a fresh output path.
+
+```sh
+./scripts/package-macos-app.sh --local-engine "$HOME/Applications/DroidNest.app"
+```
+
+Open the app and choose **DroidNest → 设为 APK 默认打开方式…** to associate APKs with it. The local bundle includes its own trimmed Java runtime. It starts offline. Changing network access in the Activity toolbar restarts the session and discards input. Use only an authorized test account. This development build is intended for local validation. No APK, system image or distributable runtime binaries are checked in.
+
 When macOS routes an APK to DroidNest, the host imports it and requests an Activity window. Reopening the same APK requests its existing window and keeps the running session alive. When automatically opening a replacement APK, DroidNest starts it before retiring the old copy. A failed startup or diagnostic screen leaves the previous version installed. The app keeps imported APKs in `~/Library/Application Support/DroidNest/`, restores the catalog on launch, and exposes the installed applications through its menu bar item.
 
-`swift run DroidNest` finds `runtime/target/release/droidnest-runtime` or `runtime/target/debug/droidnest-runtime` relative to the executable or current directory and prefers the newer build. A packaged app can bundle the helper at `Contents/Helpers/droidnest-runtime`, or set `DROIDNEST_RUNTIME_PATH` explicitly. See [docs/runtime-protocol.md](docs/runtime-protocol.md) for the host-to-runtime protocol.
+`swift run DroidNest` finds `runtime/target/release/droidnest-runtime` or `runtime/target/debug/droidnest-runtime` relative to the executable or current directory and prefers the newer build. A packaged app only trusts `Contents/Helpers/droidnest-runtime` inside its own bundle. The environment override is for development outside an app bundle. See [docs/runtime-protocol.md](docs/runtime-protocol.md) for the host-to-runtime protocol.
 
 The prototype copies imported APK files into its private application data directory and displays the inspected package metadata. The “启动运行时” action starts the helper, locates the launch Activity in the APK, interprets the supported `onCreate` path, and opens an Android Activity window with the generated basic View. The same view can stop the session. General DEX execution, Android layout inflation, and native surface rendering remain under development.
 
@@ -74,6 +84,7 @@ The first runtime target is Apple Silicon and `arm64-v8a` APKs. Google Play Serv
 ```text
 macOS/       Native macOS shell and Swift package
 runtime/     Rust runtime crate, APK inspector, and CLI
+engine/      Optional Android framework and ARM64 execution worker
 docs/        Architecture, compatibility, and security notes
 scripts/     Local app packaging helpers
 ```
