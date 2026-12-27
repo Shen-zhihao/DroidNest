@@ -35,6 +35,18 @@ The [strings sample](../samples/strings/src/main/java/dev/droidnest/strings/Main
 
 A second build kept the manifest and both DEX files identical and changed only the C title and length calls. The displayed title changed from `JNI · Strings` to `NDK · Strings` and the two counts swapped. Additional local variants exercised an embedded NUL, an input-dependent prefix, a deleted local handle, an unsupported JNI entry and a split surrogate pair. The last three stopped before Activity creation. The split pair returned `invalid_jni_call` at `MainActivity.prefix`. The other two returned `native_library_unsupported` at `System.loadLibrary`. The variants used the same package, version, launcher, ABI and DEX version as the strings sample.
 
+## Separate ARM64 engine check
+
+The [development worker](../engine/README.md) ran the original Airhand 1.0.3
+ARM64 library from the same SHA-256 above in a restricted offline Java process.
+The ELF and all four dependencies loaded in the guest. The API 23 resolver
+needed two additional network-interface symbols, with enumeration denied.
+The probe reached the original `Native.init(String)` export, observed one
+guest log write during that call and returned with no pending JNI exception.
+A separate `protocolVersion()` call returned 10, matching the original code.
+A missing export failed. This test calls the exports directly. It does not
+execute the APK's Application or change the Rust launch result above.
+
 ## Repeated input
 
 The Release helper handled 10,000 sequential click requests for each sample. Each request used the latest target ID and checked the returned label. The previous implementation exhausted the launch budget on Compose click 196. A regression test now performs 300 state changes. The 10,000-click runs exercised the JSON session. The separate offscreen macOS checks used AppKit mouse events on the Java button and both Kotlin buttons. They verified the rendered result, including leaving and re-entering the conditional details branch.

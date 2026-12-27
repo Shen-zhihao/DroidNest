@@ -1,0 +1,23 @@
+plugins { id 'java' }
+
+if (project.hasProperty('output')) {
+    layout.buildDirectory = file(project.property('output'))
+}
+
+repositories { mavenCentral() }
+
+dependencyLocking { lockAllConfigurations() }
+
+dependencies {
+    implementation 'com.github.zhkl0228:unidbg-android:0.9.9'
+    implementation 'com.github.zhkl0228:unidbg-unicorn2:0.9.9'
+    runtimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+}
+
+// No APK is opened by Gradle. Only the isolated worker runs integration tests.
+tasks.register('assembleEngine', Sync) {
+    from sourceSets.main.output
+    from sourceSets.test.output
+    from configurations.testRuntimeClasspath
+    into layout.buildDirectory.dir('engine')
+}

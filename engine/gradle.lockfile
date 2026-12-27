@@ -1,0 +1,21 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+com.alibaba:fastjson:1.2.83=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:capstone:3.1.8=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:demumble:1.0.4=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:keystone:0.9.7=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:unicorn:1.0.15=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:unidbg-android:0.9.9=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:unidbg-api:0.9.9=compileClasspath,testCompileClasspath,testRuntimeClasspath
+com.github.zhkl0228:unidbg-unicorn2:0.9.9=compileClasspath,testCompileClasspath,testRuntimeClasspath
+commons-codec:commons-codec:1.21.0=compileClasspath,testCompileClasspath,testRuntimeClasspath
+commons-io:commons-io:2.21.0=compileClasspath,testCompileClasspath,testRuntimeClasspath
+net.dongliu:apk-parser:2.6.10=compileClasspath,testCompileClasspath,testRuntimeClasspath
+net.java.dev.jna:jna:5.10.0=compileClasspath,testCompileClasspath,testRuntimeClasspath
+org.apache.commons:commons-collections4:4.5.0=compileClasspath,testCompileClasspath,testRuntimeClasspath
+org.scijava:native-lib-loader:2.3.5=compileClasspath,testCompileClasspath,testRuntimeClasspath
+org.slf4j:slf4j-api:2.0.16=compileClasspath,testCompileClasspath
+org.slf4j:slf4j-api:2.0.17=testRuntimeClasspath
+org.slf4j:slf4j-simple:2.0.17=testRuntimeClasspath
+empty=annotationProcessor,testAnnotationProcessor
