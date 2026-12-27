@@ -95,7 +95,7 @@ impl ComposeNodeBuilder {
     }
 
     pub fn button(&mut self, value: impl Into<String>) -> &mut Self {
-        self.children.push(BasicView::Button { text: value.into() });
+        self.children.push(BasicView::button(value));
         self
     }
 
@@ -245,7 +245,7 @@ impl Composition {
                 else {
                     return false;
                 };
-                BasicView::Button { text }
+                BasicView::button(text)
             }
         };
         self.emit(match modifier {

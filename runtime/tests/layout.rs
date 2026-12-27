@@ -38,9 +38,7 @@ fn inflates_linear_layout_and_common_views() {
                 BasicView::Text {
                     text: "Hello layout".to_string(),
                 },
-                BasicView::Button {
-                    text: "Continue".to_string(),
-                },
+                BasicView::button("Continue"),
             ],
             spacing: 0,
             padding: 12,

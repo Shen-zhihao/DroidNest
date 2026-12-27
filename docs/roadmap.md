@@ -31,7 +31,7 @@
 - [ ] Add JNI and selected `arm64-v8a` native libraries
 - [ ] Add app storage, clipboard, keyboard, mouse, and network
 - [x] Record verified APK results in the [compatibility matrix](compatibility-matrix.md)
-- [ ] Dispatch button clicks into guest callbacks and validate the resulting View changes
+- [x] Dispatch registered Java button clicks into the APK and refresh the owning window
 
 ## Explicit non-goals for the first release
 

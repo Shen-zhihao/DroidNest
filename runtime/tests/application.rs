@@ -507,14 +507,9 @@ fn java_views_use_distinct_base_contexts_and_shared_application_preferences() {
     let BasicView::Column { children, .. } = execution.root_view else {
         panic!("{execution:?}")
     };
-    assert_eq!(
-        children,
-        [
-            BasicView::text("dev.droidnest.views"),
-            BasicView::Button {
-                text: "Continue".into()
-            }
-        ]
+    assert!(
+        matches!(children.as_slice(), [BasicView::Text{text:title},BasicView::Button{text,target_id:Some(_)}]
+        if title=="dev.droidnest.views" && text=="Continue")
     );
 }
 

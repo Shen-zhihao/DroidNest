@@ -130,8 +130,15 @@ final class AppModel: ObservableObject {
 
   func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) {
     do {
-      try sessionCoordinator.sendInput(input, to: artifactID)
+      if let updated = try sessionCoordinator.sendInput(input, to: artifactID) {
+        runtimeViews[artifactID] = updated
+      }
     } catch {
+      if runtimeActivityInfos[artifactID] != nil, !sessionCoordinator.isRunning(for: artifactID) {
+        runtimeActivityInfos.removeValue(forKey: artifactID)
+        runtimeViews[artifactID] = .diagnostic(
+          title: "应用交互已停止", detail: "无法完成这次操作，请重新启动应用。", firstUnsupportedOperation: nil)
+      }
       notice = error.localizedDescription
     }
   }

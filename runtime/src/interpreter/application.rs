@@ -53,12 +53,55 @@ pub(super) struct AppState {
 pub fn launch_apk(
     loaded: &LoadedActivity,
 ) -> Result<(String, ActivityExecution), InterpreterError> {
-    let mut state = Execution::default();
-    start(loaded, &mut state)?;
+    begin_launch(loaded, &mut Execution::default())
+}
+
+/// Only interactive launches need to retain the guest heap after the first frame.
+pub struct ActivitySession<'a> {
+    loaded: &'a LoadedActivity,
+    state: Option<Box<Execution>>,
+}
+
+impl<'a> ActivitySession<'a> {
+    pub fn start(
+        loaded: &'a LoadedActivity,
+    ) -> Result<(Self, String, ActivityExecution), InterpreterError> {
+        let mut state = Box::<Execution>::default();
+        let (name, execution) = begin_launch(loaded, &mut state)?;
+        let active = !execution.root_view.is_diagnostic() && state.widgets.has_actions();
+        Ok((
+            Self {
+                loaded,
+                state: active.then_some(state),
+            },
+            name,
+            execution,
+        ))
+    }
+
+    pub fn click(&mut self, target: u32) -> Result<Option<crate::BasicView>, InterpreterError> {
+        let Some(mut state) = self.state.take() else {
+            return Ok(None);
+        };
+        // A failed callback may have partially mutated guest objects. Retire
+        // the heap on failure rather than publishing or replaying those writes.
+        let update = super::widgets::click(&mut state, self.loaded, target)?;
+        if update.is_none() || state.widgets.has_actions() {
+            self.state = Some(state);
+        }
+        Ok(update)
+    }
+}
+
+fn begin_launch(
+    loaded: &LoadedActivity,
+    state: &mut Execution,
+) -> Result<(String, ActivityExecution), InterpreterError> {
+    start(loaded, state)?;
     let mut name = loaded.class_name.clone();
     for redirects in 0..=4 {
         state.app.activity_base = Some(state.allocate(CONTEXT));
-        let result = run_activity(&loaded.dex, &name, loaded.resources.as_ref(), &mut state)?;
+        let result = run_activity(&loaded.dex, &name, loaded.resources.as_ref(), state)?;
         match result.next_activity_class.as_ref() {
             Some(next) if redirects < 4 => name = next.clone(),
             Some(_) => return Err(InterpreterError::ExecutionLimit),

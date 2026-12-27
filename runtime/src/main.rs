@@ -7,7 +7,7 @@ use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
 };
 use droidnest_runtime::{
-    ActivityLifecycle, ActivityState, RuntimeServiceState, inspect_apk, launch_apk,
+    ActivityLifecycle, ActivitySession, ActivityState, RuntimeServiceState, inspect_apk,
     load_apk_activity,
 };
 
@@ -103,6 +103,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
     };
     let activity_class_name = loaded_activity.class_name.clone();
     let mut launch_failure: Option<RuntimeSessionEvent> = None;
+    let mut session: Option<ActivitySession<'_>> = None;
     let mut lifecycle = ActivityLifecycle::new(activity_class_name.clone());
     let session_data = RuntimeSessionData {
         package: info,
@@ -143,9 +144,14 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
                 Ok(command) if command.command == "input" => {
                     match (command.request_id, command.input) {
                         (Some(request_id), Some(input)) => {
-                            if print_session_event(
-                                RuntimeSessionEvent::ack(request_id, input.kind),
-                                0,
+                            let result =
+                                match (input.kind.as_str(), input.target_id, session.as_mut()) {
+                                    ("click", Some(target), Some(running)) => running.click(target),
+                                    _ => Ok(None),
+                                };
+                            if print_input_event(
+                                RuntimeSessionEvent::input_result(request_id, input.kind, result),
+                                &mut session,
                             ) != ExitCode::SUCCESS
                             {
                                 return ExitCode::from(2);
@@ -309,20 +315,22 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
                         }
                         continue;
                     }
-                    let (active_activity_class, execution) = match launch_apk(&loaded_activity) {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let event = RuntimeSessionEvent::launch_failure(error);
-                            launch_failure = Some(event.clone());
-                            if print_session_event(event, 0) != ExitCode::SUCCESS {
-                                return ExitCode::from(2);
+                    let (running, active_activity_class, execution) =
+                        match ActivitySession::start(&loaded_activity) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                let event = RuntimeSessionEvent::launch_failure(error);
+                                launch_failure = Some(event.clone());
+                                if print_session_event(event, 0) != ExitCode::SUCCESS {
+                                    return ExitCode::from(2);
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                    };
+                        };
                     match lifecycle.start() {
                         Ok(states) => {
                             lifecycle.set_class_name(active_activity_class);
+                            session = Some(running);
                             if !emit_activity_states_with_states(&lifecycle, &states[..1])
                                 || print_session_event(
                                     RuntimeSessionEvent::view(execution.root_view),
@@ -346,6 +354,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>) -> ExitCode {
                 }
                 Ok(command) if command.command == "stop_activity" => match lifecycle.stop() {
                     Ok(states) => {
+                        session = None;
                         if !emit_activity_states_with_states(&lifecycle, &states) {
                             return ExitCode::from(2);
                         }
@@ -416,20 +425,60 @@ fn emit_activity_states_with_states(
     true
 }
 
-fn print_session_event(event: RuntimeSessionEvent, exit_code: u8) -> ExitCode {
-    match serde_json::to_string(&event) {
-        Ok(json) => {
-            let mut stdout = io::stdout().lock();
-            if writeln!(stdout, "{json}")
-                .and_then(|_| stdout.flush())
-                .is_err()
-            {
-                return ExitCode::from(2);
-            }
-            ExitCode::from(exit_code)
+// Match the host's line limit, including the terminating newline. Serialize
+// before writing so a partial snapshot can never corrupt the next response.
+#[derive(Default)]
+struct InputLine(Vec<u8>);
+
+impl Write for InputLine {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() >= 1_048_576 - self.0.len() {
+            return Err(io::Error::other("input response too large"));
         }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn print_input_event(
+    event: RuntimeSessionEvent,
+    session: &mut Option<ActivitySession<'_>>,
+) -> ExitCode {
+    let mut line = InputLine::default();
+    if serde_json::to_writer(&mut line, &event).is_err() {
+        *session = None;
+        let mut failure = RuntimeSessionEvent::failure(
+            "response_too_large",
+            "input response exceeds the line limit",
+        );
+        failure.request_id = event.request_id;
+        return print_session_event(failure, 0);
+    }
+    write_event(line.0, 0)
+}
+
+fn print_session_event(event: RuntimeSessionEvent, exit_code: u8) -> ExitCode {
+    match serde_json::to_vec(&event) {
+        Ok(bytes) => write_event(bytes, exit_code),
         Err(_) => ExitCode::from(2),
     }
+}
+
+fn write_event(mut bytes: Vec<u8>, exit_code: u8) -> ExitCode {
+    bytes.push(b'\n');
+    let mut stdout = io::stdout().lock();
+    if stdout
+        .write_all(&bytes)
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        return ExitCode::from(2);
+    }
+    ExitCode::from(exit_code)
 }
 
 fn print_response(response: RuntimeResponse, exit_code: u8) -> ExitCode {

@@ -1,7 +1,8 @@
 mod application;
-pub use application::{ApplicationFailure, launch_apk};
+pub use application::{ActivitySession, ApplicationFailure, launch_apk};
 mod composition;
 mod numeric;
+mod widgets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -237,7 +238,6 @@ enum RegisterValue {
     SetPolicy,
     Property,
     String(String),
-    View(BasicView),
     Class(String),
     Instance { class_name: String, id: usize },
 
@@ -267,6 +267,7 @@ fn run_activity(
     resources: Option<&RuntimeResources>,
     state: &mut Execution,
 ) -> Result<ActivityExecution, InterpreterError> {
+    state.widgets.root = None;
     state.activity = None;
     state.attached = None;
     state.next_activity_class = None;
@@ -355,6 +356,9 @@ fn run_activity(
                 Some(operation),
             )
         }
+        Ok(_) if state.widgets.root.is_some() => {
+            state.widgets.snapshot(state.widgets.root.unwrap(), 0)?
+        }
         Ok(_) => state.root_view.take().unwrap_or_else(|| {
             BasicView::diagnostic(
                 "Activity 已启动",
@@ -407,6 +411,8 @@ struct Execution {
     site: Site,
     objects: Vec<InstanceData>,
     root_view: Option<BasicView>,
+    widgets: widgets::Widgets,
+    dispatching: bool,
     next_activity_class: Option<String>,
     composing: bool,
     attached: Option<usize>,
@@ -739,38 +745,7 @@ fn execute_method<'a>(
                         call_depth + 1,
                     )?;
                 }
-                let value = if type_descriptor == "Landroid/content/Intent;" {
-                    RegisterValue::Intent { target_class: None }
-                } else if matches!(
-                    type_descriptor,
-                    "Landroid/widget/LinearLayout;" | "Landroid/widget/FrameLayout;"
-                ) {
-                    RegisterValue::View(BasicView::column())
-                } else if matches!(
-                    type_descriptor,
-                    "Landroid/widget/TextView;" | "Landroidx/appcompat/widget/AppCompatTextView;"
-                ) {
-                    RegisterValue::View(BasicView::text(""))
-                } else if matches!(
-                    type_descriptor,
-                    "Landroid/widget/Button;"
-                        | "Lcom/google/android/material/button/MaterialButton;"
-                ) {
-                    RegisterValue::View(BasicView::Button {
-                        text: String::new(),
-                    })
-                } else if type_descriptor == "Landroid/widget/ImageView;" {
-                    RegisterValue::View(BasicView::Image {
-                        system_name: "photo".into(),
-                    })
-                } else if type_descriptor == "Landroid/widget/ScrollView;" {
-                    RegisterValue::View(BasicView::Scroll {
-                        child: Box::new(BasicView::column()),
-                        padding: 0,
-                    })
-                } else {
-                    state.allocate(type_descriptor)
-                };
+                let value = state.new_instance(type_descriptor);
                 set_register(&mut registers, destination, value)?;
                 program_counter += 2;
             }
@@ -782,10 +757,16 @@ fn execute_method<'a>(
                         .get(program_counter + 1)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                let _ = dex
+                let target = dex
                     .type_descriptor_at(type_index)
                     .ok_or(InterpreterError::InvalidConstant)?;
-                let _ = get_register(&registers, register)?;
+                let value = get_register(&registers, register)?;
+                if state.dispatching
+                    && let RegisterValue::Instance { class_name, .. } = value
+                    && !dex.is_subtype(&class_name, target)
+                {
+                    return Err(InterpreterError::InvalidOperand);
+                }
                 program_counter += 2;
             }
             OP_INSTANCE_OF | 0x23 => {
@@ -906,7 +887,7 @@ fn execute_method<'a>(
                 let b = usize::from(instruction >> 12);
                 let receiver = get_register(&registers, b)?;
                 if field.access_flags.is_some_and(|flags| flags & 8 != 0)
-                    || (state.app.starting && field.access_flags.is_none())
+                    || ((state.app.starting || state.dispatching) && field.access_flags.is_none())
                     // Activity-only probes can still carry untyped platform
                     // placeholders. A full launch has a real Application heap.
                     || (state.app.application.is_some() && field.access_flags.is_some()
@@ -922,7 +903,7 @@ fn execute_method<'a>(
                             .get(&field_index)
                             .cloned()
                             .unwrap_or_else(|| default_field_value(&field.field_type)),
-                        _ if state.composing || state.app.starting => {
+                        _ if state.composing || state.app.starting || state.dispatching => {
                             return Err(InterpreterError::InvalidOperand);
                         }
                         _ => default_field_value(&field.field_type),
@@ -936,7 +917,7 @@ fn execute_method<'a>(
                     state.objects[id]
                         .fields
                         .insert(field_index, get_register(&registers, a)?);
-                } else if state.composing || state.app.starting {
+                } else if state.composing || state.app.starting || state.dispatching {
                     return Err(InterpreterError::InvalidOperand);
                 }
                 program_counter += 2;
@@ -1104,7 +1085,7 @@ fn execute_method<'a>(
                 let right_register = usize::from((instruction >> 12) as u8);
                 let left = get_register(&registers, left_register)?;
                 let right = get_register(&registers, right_register)?;
-                if (state.composing || state.app.starting)
+                if (state.composing || state.app.starting || state.dispatching)
                     && (matches!(left, RegisterValue::Object)
                         || matches!(right, RegisterValue::Object))
                 {
@@ -1144,7 +1125,9 @@ fn execute_method<'a>(
                 let value = get_register(&registers, register)?;
                 let value = match value {
                     RegisterValue::Int(value) => value,
-                    RegisterValue::Object if state.composing || state.app.starting => {
+                    RegisterValue::Object
+                        if state.composing || state.app.starting || state.dispatching =>
+                    {
                         return Err(InterpreterError::InvalidOperand);
                     }
                     _ if matches!(opcode, OP_IF_EQZ | OP_IF_NEZ) => 1,
@@ -1595,48 +1578,8 @@ fn invoke_bridge(
     if class_name == "Ljava/lang/Object;" && method_name == "<init>" {
         return Ok(None);
     }
-    if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
-        && class_name == VIEW_FACTORY_CLASS
-        && method_name == "text"
-    {
-        let Some(RegisterValue::String(text)) = arguments.first() else {
-            return Err(InterpreterError::InvalidViewArgument);
-        };
-        return Ok(Some(RegisterValue::View(BasicView::text(text.clone()))));
-    }
-    if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
-        && class_name == VIEW_FACTORY_CLASS
-    {
-        match method_name {
-            "button" => {
-                let Some(RegisterValue::String(text)) = arguments.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                return Ok(Some(RegisterValue::View(BasicView::Button {
-                    text: text.clone(),
-                })));
-            }
-            "image" => {
-                let Some(RegisterValue::String(system_name)) = arguments.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                return Ok(Some(RegisterValue::View(BasicView::Image {
-                    system_name: system_name.clone(),
-                })));
-            }
-            "column" => return Ok(Some(RegisterValue::View(BasicView::column()))),
-            "row" => return Ok(Some(RegisterValue::View(BasicView::row()))),
-            "scroll" => {
-                let Some(RegisterValue::View(child)) = arguments.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                return Ok(Some(RegisterValue::View(BasicView::Scroll {
-                    child: Box::new(child.clone()),
-                    padding: 0,
-                })));
-            }
-            _ => {}
-        }
+    if is_static && class_name == VIEW_FACTORY_CLASS {
+        return state.factory_view(method_name, &arguments).map(Some);
     }
     if (opcode == OP_INVOKE_DIRECT || opcode == OP_INVOKE_DIRECT_RANGE)
         && class_name == "Landroid/content/Intent;"
@@ -1666,7 +1609,29 @@ fn invoke_bridge(
     {
         return Ok(Some(value));
     }
-    if dynamic && !state.app.starting {
+    if dynamic
+        && !state.app.starting
+        && matches!(
+            method_name,
+            "setOnClickListener"
+                | "setText"
+                | "setImageResource"
+                | "addView"
+                | "setOrientation"
+                | "removeView"
+                | "getChildAt"
+                | "setEnabled"
+                | "setClickable"
+                | "setVisibility"
+        )
+        && let Some(RegisterValue::Instance { id, .. }) = arguments.first()
+        && state.widgets.contains(*id)
+    {
+        return state
+            .widgets
+            .invoke(dex, resources, reference, &arguments, opcode);
+    }
+    if dynamic && !state.app.starting && !state.dispatching {
         match method_name {
             "getWindow" => {
                 return Ok(Some(state.allocate("Landroid/view/Window;")));
@@ -1675,7 +1640,7 @@ fn invoke_bridge(
                 return Ok(Some(RegisterValue::DecorView));
             }
             "findViewById" | "getChildAt" => {
-                return Ok(Some(RegisterValue::View(BasicView::column())));
+                return Ok(Some(state.new_instance("Landroid/widget/LinearLayout;")));
             }
             "isAttachedToWindow" => return Ok(Some(RegisterValue::Int(1))),
             "getWidth" | "getHeight" => return Ok(Some(RegisterValue::Int(0))),
@@ -1689,144 +1654,55 @@ fn invoke_bridge(
                 return Ok(None);
             }
             "finish" => return Ok(None),
-            "setContentView" => match arguments.get(1) {
-                Some(RegisterValue::View(view)) => {
-                    state.attached = None;
-                    state.root_view = Some(view.clone());
-                    return Ok(None);
-                }
-                Some(RegisterValue::Instance { id, class_name })
-                    if composition::compose_view(dex, class_name) =>
-                {
-                    composition::attach(dex, resources, state, call_depth, *id)?;
-                    return Ok(None);
-                }
-                Some(RegisterValue::Instance { class_name, .. })
-                    if is_android_view_class(dex, class_name) =>
-                {
-                    state.attached = None;
-                    state.root_view = Some(BasicView::diagnostic_with_operation(
-                        "Activity 兼容性提示",
-                        format!("{class_name} 没有可用的界面内容"),
-                        Some("Activity.setContentView".into()),
-                    ));
-                    return Ok(None);
-                }
-                Some(RegisterValue::Int(layout_id)) => {
-                    state.attached = None;
-                    let Some(resources) = resources else {
-                        return Err(InterpreterError::InvalidViewArgument);
-                    };
-                    let Some(layout_bytes) = resources.resolve_layout(*layout_id as u32) else {
-                        return Err(InterpreterError::InvalidViewArgument);
-                    };
-                    let view = inflate_layout(&resources.table, layout_bytes)
-                        .map_err(|_| InterpreterError::InvalidViewArgument)?;
-                    state.root_view = Some(view);
-                    return Ok(None);
-                }
-                _ => return Err(InterpreterError::InvalidViewArgument),
-            },
-            "addView" => {
-                let Some(RegisterValue::View(parent)) = arguments.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let Some(RegisterValue::View(child)) = arguments.get(1) else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let mut parent = parent.clone();
-                if !parent.append_child(child.clone()) {
-                    return Err(InterpreterError::InvalidViewArgument);
-                }
-                if let Some(parent_register) = argument_registers.first() {
-                    set_register(
-                        registers,
-                        usize::from(*parent_register),
-                        RegisterValue::View(parent.clone()),
-                    )?;
-                }
-                return Ok(Some(RegisterValue::View(parent)));
-            }
-            "setText" => {
-                let Some(receiver_register) = argument_registers.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let Some(value) = arguments.get(1) else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let text = match value {
-                    RegisterValue::String(text) => text.clone(),
-                    RegisterValue::Int(resource_id) => resources
-                        .and_then(|table| table.table.resolve_string(*resource_id as u32))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("resource#{resource_id}")),
-                    _ => return Err(InterpreterError::InvalidViewArgument),
-                };
-                let current = get_register(registers, usize::from(*receiver_register))?;
-                let updated = match current {
-                    RegisterValue::View(BasicView::Text { .. }) => {
-                        RegisterValue::View(BasicView::Text { text })
+            "setContentView" => {
+                state.widgets.root = None;
+                match arguments.get(1) {
+                    Some(RegisterValue::Instance { id, .. }) if state.widgets.contains(*id) => {
+                        state.attached = None;
+                        state.root_view = None;
+                        state.widgets.root = Some(*id);
+                        return Ok(None);
                     }
-                    RegisterValue::View(BasicView::Button { .. }) => {
-                        RegisterValue::View(BasicView::Button { text })
+                    Some(RegisterValue::Instance { id, class_name })
+                        if composition::compose_view(dex, class_name) =>
+                    {
+                        composition::attach(dex, resources, state, call_depth, *id)?;
+                        return Ok(None);
+                    }
+                    Some(RegisterValue::Instance { class_name, .. })
+                        if is_android_view_class(dex, class_name) =>
+                    {
+                        state.attached = None;
+                        state.root_view = Some(BasicView::diagnostic_with_operation(
+                            "Activity 兼容性提示",
+                            format!("{class_name} 没有可用的界面内容"),
+                            Some("Activity.setContentView".into()),
+                        ));
+                        return Ok(None);
+                    }
+                    Some(RegisterValue::Int(layout_id)) => {
+                        state.attached = None;
+                        let Some(resources) = resources else {
+                            return Err(InterpreterError::InvalidViewArgument);
+                        };
+                        let Some(layout_bytes) = resources.resolve_layout(*layout_id as u32) else {
+                            return Err(InterpreterError::InvalidViewArgument);
+                        };
+                        let view = inflate_layout(&resources.table, layout_bytes)
+                            .map_err(|_| InterpreterError::InvalidViewArgument)?;
+                        state.root_view = Some(view);
+                        return Ok(None);
                     }
                     _ => return Err(InterpreterError::InvalidViewArgument),
-                };
-                set_register(registers, usize::from(*receiver_register), updated)?;
-                return Ok(None);
-            }
-            "setOrientation" => {
-                let Some(receiver_register) = argument_registers.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let Some(RegisterValue::Int(orientation)) = arguments.get(1) else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let current = get_register(registers, usize::from(*receiver_register))?;
-                let updated = match current {
-                    RegisterValue::View(BasicView::Column {
-                        children,
-                        spacing,
-                        padding,
-                    }) if *orientation == 0 => RegisterValue::View(BasicView::Row {
-                        children,
-                        spacing,
-                        padding,
-                    }),
-                    RegisterValue::View(BasicView::Row {
-                        children,
-                        spacing,
-                        padding,
-                    }) if *orientation != 0 => RegisterValue::View(BasicView::Column {
-                        children,
-                        spacing,
-                        padding,
-                    }),
-                    current => current,
-                };
-                set_register(registers, usize::from(*receiver_register), updated)?;
-                return Ok(None);
-            }
-            "setImageResource" => {
-                let Some(receiver_register) = argument_registers.first() else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                let Some(RegisterValue::Int(resource_id)) = arguments.get(1) else {
-                    return Err(InterpreterError::InvalidViewArgument);
-                };
-                set_register(
-                    registers,
-                    usize::from(*receiver_register),
-                    RegisterValue::View(BasicView::Image {
-                        system_name: format!("resource#{resource_id}"),
-                    }),
-                )?;
-                return Ok(None);
+                }
             }
             _ => {}
         }
     }
-    if !state.app.starting && matches!(opcode, OP_INVOKE_SUPER | OP_INVOKE_SUPER_RANGE) {
+    if !state.app.starting
+        && !state.dispatching
+        && matches!(opcode, OP_INVOKE_SUPER | OP_INVOKE_SUPER_RANGE)
+    {
         return Ok(None);
     }
     if dynamic
@@ -1941,7 +1817,8 @@ fn invoke_bridge(
     {
         return Ok(Some(RegisterValue::Int(i32::from(left == right))));
     }
-    if state.composing || state.app.starting || state.app.suspended_frames > 0 {
+    if state.composing || state.app.starting || state.dispatching || state.app.suspended_frames > 0
+    {
         return Err(unsupported(reference, opcode));
     }
     Ok(match return_type {

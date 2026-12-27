@@ -133,6 +133,20 @@ Input commands carry a request ID and are acknowledged by the same session.
 {"event":"ack","requestId":"input-1","ack":{"kind":"pointerDown","handled":false}}
 ```
 
+A button with a `targetId` is actionable. The ID is an opaque unsigned integer scoped to this running Activity. Send the ID from the latest snapshot back to the same session. Buttons with no ID are disabled in SwiftUI.
+
+```json
+{"command":"input","requestId":"tap-1","input":{"kind":"click","targetId":6,"modifiers":[]}}
+```
+
+A successfully executed guest callback returns one correlated `ack` with the updated full View at the top level. The host validates the request ID and input kind before publishing the update. No extra View or lifecycle event follows.
+
+```json
+{"event":"ack","requestId":"tap-1","ack":{"kind":"click","handled":true},"view":{"type":"column","children":[{"type":"text","text":"Ready"},{"type":"button","text":"Back","targetId":6}],"spacing":12,"padding":20}}
+```
+
+A missing, detached or unknown target, a disabled button, a removed listener and a stopped Activity return `handled:false` without a View. The runtime resolves Android `View.OnClickListener.onClick(View)` on the registered DEX instance. Captured fields and previously attached widgets retain their identity. If a callback fails, a correlated `error` replaces the acknowledgement. The session discards the failed guest execution so partial mutations cannot surface on later inputs. The Swift host closes only that session and prompts the user to restart it. Input response lines are limited to 1 MiB including the newline. Oversized snapshots produce a correlated `response_too_large` error.
+
 Keyboard events use the same input command and are scoped to the session that
 received the request. `key` contains the printable key or the platform key
 name supplied by the host. `modifiers` contains zero or more of `shift`,
@@ -247,8 +261,8 @@ Session-only error codes are `unsupported_command` for an unknown JSON command, 
 - The APK is opened read-only as a ZIP archive. Inspection reads ZIP entry names and `AndroidManifest.xml`. The session searches consecutive `classes.dex`, `classes2.dex`, … entries until it finds the launcher, subject to a combined 256 MiB decompressed DEX limit. All method, field and type indices stay local to that file.
 - `AndroidManifest.xml` is parsed as Android binary XML: chunks, string pool (UTF-8 or UTF-16), resource map, start elements, and typed attributes. Attribute names can be resolved through the resource map when the string is empty.
 - The session reads resource strings and a small compiled layout subset. Native libraries and arbitrary APK files are never extracted or loaded as native code.
-- One launch shares a 100,000-instruction budget across startup, queued tasks, nested calls and redirects. Ordinary calls are limited to eight levels below an entry. Implicit class initialization shares a twelve-frame total limit with suspended calls. A depth or step limit emits an `execution_limit` error event. Other nested failures end the pass and preserve the failing operation, program counter and opcode in the compatibility diagnostic. Invalid numeric operands and integer division by zero use `invalid_operand` and `division_by_zero` at the entry point.
-- The Compose adapter follows executed content callbacks, matched measure policies and node boundaries. It can decode a narrow subset of initial Column, Row, Spacer, Text and single-text Button content into the existing View JSON. A detached ComposeView cannot become the Activity root. Unsupported or unbalanced content yields a diagnostic. Input acknowledgements remain transport-only.
+- One launch shares a 100,000-instruction budget across startup, queued tasks, nested calls, redirects and button callbacks. Ordinary calls are limited to eight levels below an entry. Implicit class initialization shares a twelve-frame total limit with suspended calls. A depth or step limit emits an `execution_limit` error event. Other nested failures end the pass and preserve the failing operation, program counter and opcode in the compatibility diagnostic. Invalid numeric operands and integer division by zero use `invalid_operand` and `division_by_zero` at the entry point.
+- The Compose adapter follows executed content callbacks, matched measure policies and node boundaries. It can decode a narrow subset of initial Column, Row, Spacer, Text and single-text Button content into the existing View JSON. A detached ComposeView cannot become the Activity root. Unsupported or unbalanced content yields a diagnostic. Keyboard and pointer coordinates remain transport-only.
 - Cross-DEX linking, general class initialization outside the supported startup path, generalized snapshots and recomposition are deferred. Android dp values are approximated as host points.
 - All chunk sizes and offsets are bounds-checked. Truncated or malformed manifests return `manifest_invalid` instead of panicking.
 

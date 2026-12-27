@@ -29,8 +29,8 @@ pub use dex::{
     DexClass, DexCode, DexError, DexFieldReference, DexFile, DexMethod, DexMethodReference,
 };
 pub use interpreter::{
-    ActivityExecution, ApplicationFailure, InterpreterError, interpret_activity_on_create,
-    interpret_activity_on_create_with_resources, launch_apk,
+    ActivityExecution, ActivitySession, ApplicationFailure, InterpreterError,
+    interpret_activity_on_create, interpret_activity_on_create_with_resources, launch_apk,
 };
 pub use layout::{LayoutError, inflate_layout};
 pub use package::PackageKind;

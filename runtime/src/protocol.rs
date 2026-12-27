@@ -36,6 +36,8 @@ pub struct RuntimeCommand {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInputEvent {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<u32>,
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub key: Option<String>,
@@ -214,18 +216,30 @@ impl RuntimeSessionEvent {
         event
     }
 
-    pub fn ack(request_id: impl Into<String>, kind: impl Into<String>) -> Self {
+    pub fn input_result(
+        request_id: String,
+        kind: String,
+        result: Result<Option<BasicView>, crate::InterpreterError>,
+    ) -> Self {
+        let view = match result {
+            Ok(view) => view,
+            Err(error) => {
+                let mut event = Self::failure(error.code(), error.to_string());
+                event.request_id = Some(request_id);
+                return event;
+            }
+        };
         Self {
             event: "ack".to_string(),
-            request_id: Some(request_id.into()),
+            request_id: Some(request_id),
             data: None,
             activity: None,
-            view: None,
             error: None,
             ack: Some(RuntimeAck {
-                kind: kind.into(),
-                handled: false,
+                kind,
+                handled: view.is_some(),
             }),
+            view,
             clipboard: None,
             storage: None,
         }

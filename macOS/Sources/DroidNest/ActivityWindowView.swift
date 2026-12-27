@@ -211,12 +211,13 @@ private struct RuntimeViewRenderer: View {
           .textSelection(.enabled)
       }
       .padding(32)
-    case .button(let text):
+    case .button(let text, let targetID):
       Button(text) {
-        onInput(RuntimeInputEvent(kind: "click"))
+        onInput(RuntimeInputEvent(kind: "click", targetID: targetID))
       }
-        .buttonStyle(.borderedProminent)
-        .padding(usesDefaultPadding ? 12 : 0)
+      .disabled(targetID == nil)
+      .buttonStyle(.borderedProminent)
+      .padding(usesDefaultPadding ? 12 : 0)
     case .image(let systemName):
       Image(systemName: systemName)
         .font(.system(size: 36, weight: .medium))
@@ -250,30 +251,31 @@ private struct RuntimeViewRenderer: View {
           onInput: onInput,
           usesDefaultPadding: usesDefaultPadding
         )
-          .padding(CGFloat(padding))
+        .padding(CGFloat(padding))
       }
     case .spacer(let width, let height):
       Spacer()
-        .frame(width: width == 0 ? nil : CGFloat(width), height: height == 0 ? nil : CGFloat(height))
+        .frame(
+          width: width == 0 ? nil : CGFloat(width), height: height == 0 ? nil : CGFloat(height))
     case .layout(let child, let width, let height, let padding):
       RuntimeViewRenderer(
         node: child,
         onInput: onInput,
         usesDefaultPadding: false
       )
-        .frame(width: width.pointValue)
-        .frame(height: height.pointValue)
-        .frame(
-          maxWidth: width == .matchParent ? .infinity : nil,
-          maxHeight: height == .matchParent ? .infinity : nil
-        )
-        .padding(CGFloat(padding))
+      .frame(width: width.pointValue)
+      .frame(height: height.pointValue)
+      .frame(
+        maxWidth: width == .matchParent ? .infinity : nil,
+        maxHeight: height == .matchParent ? .infinity : nil
+      )
+      .padding(CGFloat(padding))
     }
   }
 }
 
-private extension RuntimeLayoutDimension {
-  var pointValue: CGFloat? {
+extension RuntimeLayoutDimension {
+  fileprivate var pointValue: CGFloat? {
     if case .dp(let value) = self {
       return CGFloat(value)
     }

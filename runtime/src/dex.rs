@@ -296,6 +296,17 @@ fn framework_superclass(name: &str) -> Option<&'static str> {
             Some("Landroid/content/ContextWrapper;")
         }
         "Landroid/content/ContextWrapper;" => Some("Landroid/content/Context;"),
+        "Landroid/widget/Button;" | "Landroidx/appcompat/widget/AppCompatTextView;" => {
+            Some("Landroid/widget/TextView;")
+        }
+        "Lcom/google/android/material/button/MaterialButton;" => Some("Landroid/widget/Button;"),
+        "Landroid/widget/ScrollView;" => Some("Landroid/widget/FrameLayout;"),
+        "Landroid/widget/LinearLayout;" | "Landroid/widget/FrameLayout;" => {
+            Some("Landroid/view/ViewGroup;")
+        }
+        "Landroid/widget/TextView;" | "Landroid/widget/ImageView;" | "Landroid/view/ViewGroup;" => {
+            Some("Landroid/view/View;")
+        }
         _ => None,
     }
 }

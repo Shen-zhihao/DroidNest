@@ -35,8 +35,11 @@ pub enum BasicView {
     },
     Button {
         text: String,
+        #[serde(rename = "targetId", default, skip_serializing_if = "Option::is_none")]
+        target_id: Option<u32>,
     },
     Image {
+        #[serde(rename = "systemName", alias = "system_name")]
         system_name: String,
     },
     Column {
@@ -74,6 +77,13 @@ impl BasicView {
 
     pub fn text(value: impl Into<String>) -> Self {
         Self::Text { text: value.into() }
+    }
+
+    pub fn button(text: impl Into<String>) -> Self {
+        Self::Button {
+            text: text.into(),
+            target_id: None,
+        }
     }
 
     pub fn diagnostic(title: impl Into<String>, detail: impl Into<String>) -> Self {

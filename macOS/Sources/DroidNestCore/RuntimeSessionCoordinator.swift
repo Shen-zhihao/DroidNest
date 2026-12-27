@@ -57,11 +57,19 @@ public final class RuntimeSessionCoordinator {
     infos[artifactID]
   }
 
-  public func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) throws {
+  @discardableResult
+  public func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) throws
+    -> RuntimeViewNode?
+  {
     guard let session = sessions[artifactID], session.isRunning else {
       throw RustRuntimeSessionError.runtimeFailed
     }
-    try session.sendInput(input)
+    defer {
+      if !session.isRunning { stop(for: artifactID) }
+    }
+    guard let updated = try session.sendInput(input) else { return nil }
+    infos[artifactID]?.rootView = updated
+    return updated
   }
 
   public func writeClipboard(_ text: String, to artifactID: ApkArtifact.ID) throws {
@@ -100,12 +108,13 @@ public final class RuntimeSessionCoordinator {
   }
 
   private static func defaultStorageRootURL() -> URL {
-    let applicationSupport = FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first
+    let applicationSupport =
+      FileManager.default.urls(
+        for: .applicationSupportDirectory,
+        in: .userDomainMask
+      ).first
       ?? FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support", isDirectory: true)
+      .appendingPathComponent("Library/Application Support", isDirectory: true)
     return applicationSupport.appendingPathComponent("DroidNest/AppData", isDirectory: true)
   }
 

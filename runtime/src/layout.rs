@@ -68,9 +68,9 @@ fn inflate_element(
         "TextView" | "AppCompatTextView" => BasicView::Text {
             text: text_attribute(element, resources).unwrap_or_default(),
         },
-        "Button" | "MaterialButton" => BasicView::Button {
-            text: text_attribute(element, resources).unwrap_or_default(),
-        },
+        "Button" | "MaterialButton" => {
+            BasicView::button(text_attribute(element, resources).unwrap_or_default())
+        }
         "ImageView" => BasicView::Image {
             system_name: "photo".to_string(),
         },

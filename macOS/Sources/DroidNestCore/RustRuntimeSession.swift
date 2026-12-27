@@ -138,7 +138,7 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   case empty
   case text(String)
   case diagnostic(title: String, detail: String, firstUnsupportedOperation: String?)
-  case button(String)
+  case button(String, targetID: UInt32? = nil)
   case image(String)
   case column(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
   case row(children: [RuntimeViewNode], spacing: UInt32, padding: UInt32)
@@ -154,10 +154,12 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case type
     case text
+    case targetID = "targetId"
     case title
     case detail
     case firstUnsupportedOperation
     case systemName
+    case legacySystemName = "system_name"
     case children
     case spacing
     case padding
@@ -190,9 +192,13 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
         )
       )
     case "button":
-      self = .button(try container.decode(String.self, forKey: .text))
+      self = .button(
+        try container.decode(String.self, forKey: .text),
+        targetID: try container.decodeIfPresent(UInt32.self, forKey: .targetID))
     case "image":
-      self = .image(try container.decode(String.self, forKey: .systemName))
+      self = .image(
+        try container.decodeIfPresent(String.self, forKey: .systemName)
+          ?? container.decode(String.self, forKey: .legacySystemName))
     case "column":
       self = .column(
         children: try container.decode([RuntimeViewNode].self, forKey: .children),
@@ -249,9 +255,10 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
         firstUnsupportedOperation,
         forKey: .firstUnsupportedOperation
       )
-    case .button(let text):
+    case .button(let text, let targetID):
       try container.encode("button", forKey: .type)
       try container.encode(text, forKey: .text)
+      try container.encodeIfPresent(targetID, forKey: .targetID)
     case .image(let systemName):
       try container.encode("image", forKey: .type)
       try container.encode(systemName, forKey: .systemName)
@@ -287,7 +294,7 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
 public struct RustRuntimeSessionInfo: Codable, Equatable, Sendable {
   public let packageInfo: ApkPackageInfo
   public let activity: RuntimeActivityInfo
-  public let rootView: RuntimeViewNode
+  public internal(set) var rootView: RuntimeViewNode
   public let launchActivityClassName: String
   public let activeActivityClassName: String
 
@@ -308,19 +315,27 @@ public struct RustRuntimeSessionInfo: Codable, Equatable, Sendable {
 
 public struct RuntimeInputEvent: Codable, Equatable, Sendable {
   public let kind: String
+  public let targetID: UInt32?
   public let x: Int?
   public let y: Int?
   public let key: String?
   public let modifiers: [String]
 
+  private enum CodingKeys: String, CodingKey {
+    case kind, x, y, key, modifiers
+    case targetID = "targetId"
+  }
+
   public init(
     kind: String,
+    targetID: UInt32? = nil,
     x: Int? = nil,
     y: Int? = nil,
     key: String? = nil,
     modifiers: [String] = []
   ) {
     self.kind = kind
+    self.targetID = targetID
     self.x = x
     self.y = y
     self.key = key
@@ -482,7 +497,8 @@ public final class RustRuntimeSession {
     clearResources()
   }
 
-  public func sendInput(_ input: RuntimeInputEvent) throws {
+  @discardableResult
+  public func sendInput(_ input: RuntimeInputEvent) throws -> RuntimeViewNode? {
     let requestID = UUID().uuidString
     let request = RuntimeInputRequest(
       command: "input",
@@ -498,15 +514,33 @@ public final class RustRuntimeSession {
       throw RustRuntimeSessionError.runtimeFailed
     }
     let response = try readEvent(from: outputPipe.fileHandleForReading)
+    let targeted = input.kind == "click" && input.targetID != nil
     if response.event == "error" {
-      throw RustRuntimeSessionError.rejected(code: response.error?.code ?? "unknown")
+      guard let error = response.error, response.ack == nil, response.view == nil,
+        response.requestId == requestID || (!targeted && response.requestId == nil)
+      else {
+        throw RustRuntimeSessionError.invalidResponse
+      }
+      if targeted { stop() }
+      throw RustRuntimeSessionError.rejected(code: error.code)
     }
     guard response.event == "ack",
+      response.error == nil,
       response.requestId == requestID,
-      response.ack?.kind == input.kind
+      response.ack?.kind == input.kind,
+      let handled = response.ack?.handled
     else {
       throw RustRuntimeSessionError.invalidResponse
     }
+    guard handled else {
+      guard response.view == nil else { throw RustRuntimeSessionError.invalidResponse }
+      return nil
+    }
+    guard targeted, let updated = response.view else {
+      throw RustRuntimeSessionError.invalidResponse
+    }
+    activityView = updated
+    return updated
   }
 
   public func writeClipboard(_ text: String) throws {
@@ -555,7 +589,9 @@ public final class RustRuntimeSession {
         throw RustRuntimeSessionError.runtimeFailed
       }
       outputBuffer.append(chunk)
-      if outputBuffer.count > 1_048_576 {
+      if outputBuffer.count > 1_048_576 && !outputBuffer.prefix(1_048_576).contains(0x0A) {
+        // A writer blocked on a full pipe cannot read a shutdown command.
+        terminateProcess()
         throw RustRuntimeSessionError.invalidResponse
       }
     }
@@ -632,6 +668,7 @@ public final class RustRuntimeSession {
 
   private func terminateProcess() {
     if let process, process.isRunning {
+      try? outputPipe?.fileHandleForReading.close()
       process.terminate()
       process.waitUntilExit()
     }

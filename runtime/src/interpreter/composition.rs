@@ -275,6 +275,7 @@ fn render(
     let tree = std::mem::take(&mut state.tree)
         .finish()
         .ok_or(InterpreterError::ViewMissing)?;
+    state.widgets.root = None;
     state.root_view = Some(tree);
     state.restart = None;
     state.pending_slot = None;

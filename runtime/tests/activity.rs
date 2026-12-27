@@ -69,9 +69,7 @@ fn resolves_launch_activity_and_runs_minimal_lifecycle() {
         BasicView::Column {
             children: vec![
                 BasicView::text("Hello from DroidNest"),
-                BasicView::Button {
-                    text: "Tap me".to_string(),
-                },
+                BasicView::button("Tap me"),
             ],
             spacing: 12,
             padding: 20,

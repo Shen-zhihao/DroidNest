@@ -12,9 +12,7 @@ fn builds_minimal_compose_column() {
                 BasicView::Text {
                     text: "Title".to_string(),
                 },
-                BasicView::Button {
-                    text: "Continue".to_string(),
-                },
+                BasicView::button("Continue"),
                 BasicView::Spacer {
                     width: 0,
                     height: 8
@@ -116,12 +114,7 @@ fn renders_compiler_generated_column_row_and_button() {
                     height: 4
                 },
                 BasicView::Row {
-                    children: vec![
-                        BasicView::text("Ready"),
-                        BasicView::Button {
-                            text: "Continue".into()
-                        }
-                    ],
+                    children: vec![BasicView::text("Ready"), BasicView::button("Continue")],
                     spacing: 8,
                     padding: 0,
                 }
@@ -351,12 +344,7 @@ fn executes_content_callbacks_in_order_without_running_on_click() {
             children: vec![
                 BasicView::text("Title"),
                 BasicView::Row {
-                    children: vec![
-                        BasicView::text("Status"),
-                        BasicView::Button {
-                            text: "Continue".into()
-                        }
-                    ],
+                    children: vec![BasicView::text("Status"), BasicView::button("Continue")],
                     spacing: 0,
                     padding: 0,
                 }
