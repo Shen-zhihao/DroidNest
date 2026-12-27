@@ -429,7 +429,6 @@ struct Execution {
     activity: Option<RegisterValue>,
     tree: crate::compose::Composition,
     restart: Option<composition::RestartBinding>,
-    groups: Vec<bool>,
     pending_slot: Option<u32>,
     initialized: BTreeSet<String>,
     statics: BTreeMap<u32, RegisterValue>,

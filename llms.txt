@@ -32,7 +32,7 @@
 - `runtime/src/interpreter.rs` runs the supported minimal DEX instruction subset.
 - `runtime/src/interpreter/application.rs` runs bounded Android Application startup before the launcher, including Context and in-memory SharedPreferences. See `samples/views/` for a Java View APK.
 - `runtime/src/interpreter/widgets.rs` retains View identity and dispatches registered Java OnClickListener callbacks.
-- `runtime/src/interpreter/composition.rs` handles initial Compose content and restricted Kotlin Function0 button callbacks with mutableStateOf updates. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
+- `runtime/src/interpreter/composition.rs` handles initial Compose content and restricted Kotlin Function0 button callbacks with `remember`, scalar keys and `mutableStateOf` updates. See `samples/compose/` and `docs/compatibility-matrix.md` for the test APK and results.
 - `runtime/src/view.rs` defines Text, Button, Image, Column, Row, Scroll, and Spacer nodes.
 - `runtime/src/activity.rs` loads the launch Activity and manages lifecycle states.
 

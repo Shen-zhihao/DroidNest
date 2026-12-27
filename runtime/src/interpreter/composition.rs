@@ -1,9 +1,11 @@
 // Only an installed content callback gets a Composer token.
 pub(super) mod interaction;
+mod remember;
 use super::{Execution, InterpreterError, RegisterValue, execute_method, find_method, unsupported};
 use crate::compose::{ComposeBridge, Container};
 use crate::dex::{DexFile, DexMethod, DexMethodReference};
 use crate::{BasicView, LayoutDimension, LayoutParams, RuntimeResources};
+use remember::Scope;
 
 use RegisterValue::{Composer, Instance, Int};
 const COMPOSER: &str = "Landroidx/compose/runtime/Composer;";
@@ -170,7 +172,8 @@ impl ContentCall<'_> {
             state.restart = RestartBinding::from_forwarder(self.dex, method, interface);
         }
         // The caller's groups cannot be popped and replaced by a callback.
-        let parent_groups = std::mem::take(&mut state.groups);
+        let scope = Scope::Content(method.method_index);
+        state.interactions.slots.enter(state.site, scope)?;
         let site = state.site;
         if kind.is_some() && !state.tree.start(kind) {
             return Err(InterpreterError::ExecutionLimit);
@@ -185,13 +188,12 @@ impl ContentCall<'_> {
             state,
         )?;
         state.site = site;
-        if !state.groups.is_empty()
+        if state.interactions.slots.leave()? != scope
             || state.tree.depth() != before
             || (kind.is_some() && !state.tree.close(kind))
         {
             return Err(InterpreterError::InvalidViewArgument);
         }
-        state.groups = parent_groups;
         Ok(())
     }
 }
@@ -237,6 +239,7 @@ pub(super) fn install(
         return attach(dex, resources, state, depth, id);
     }
     state.attached = None;
+    state.interactions.clear_content();
     render(dex, resources, state, depth, callback, interface)
 }
 
@@ -250,6 +253,7 @@ pub(super) fn attach(
     if state.composing {
         return Err(InterpreterError::InvalidViewArgument);
     }
+    state.interactions.clear_content();
     state.attached = Some(id);
     state.root_view = None;
     if let Some((callback, interface)) = state.objects[id].callback.clone() {
@@ -266,7 +270,7 @@ fn render(
     callback: &RegisterValue,
     interface: &str,
 ) -> Result<(), InterpreterError> {
-    state.interactions.clear_content();
+    state.interactions.begin_frame();
     state.composing = true;
     ContentCall {
         dex,
@@ -279,6 +283,7 @@ fn render(
         .ok_or(InterpreterError::ViewMissing)?;
     state.widgets.root = None;
     state.root_view = Some(tree);
+    state.interactions.slots.finish()?;
     state.interactions.installed(callback, interface);
     state.restart = None;
     state.pending_slot = None;
@@ -497,6 +502,7 @@ pub(super) fn invoke(
             [Composer],
         ) => state.allocate(result),
         (COMPOSER, "startReusableNode", false, "V", [Composer]) if state.tree.start(None) => {
+            state.interactions.slots.enter(state.site, Scope::Node)?;
             return Ok(None);
         }
         (COMPOSER, "createNode", false, "V", [Composer, RegisterValue::Constructor])
@@ -504,9 +510,16 @@ pub(super) fn invoke(
         {
             return Ok(None);
         }
-        (COMPOSER, "endNode", false, "V", [Composer]) if state.tree.close(None) => return Ok(None),
-        (COMPOSER, "rememberedValue", false, OBJECT, [Composer])
-        | ("Landroidx/compose/runtime/Composer$Companion;", "getEmpty", false, OBJECT, [_]) => {
+        (COMPOSER, "endNode", false, "V", [Composer]) => {
+            if state.interactions.slots.leave()? != Scope::Node || !state.tree.close(None) {
+                return Err(invalid());
+            }
+            return Ok(None);
+        }
+        (COMPOSER, "rememberedValue", false, OBJECT, [Composer]) if params.is_empty() => {
+            state.interactions.slots.read(state.site)?
+        }
+        ("Landroidx/compose/runtime/Composer$Companion;", "getEmpty", false, OBJECT, [_]) => {
             RegisterValue::EmptySlot
         }
         (
@@ -514,19 +527,27 @@ pub(super) fn invoke(
             "startReplaceGroup" | "startReplaceableGroup",
             false,
             "V",
-            [Composer, Int(_)],
-        ) => {
-            state.groups.push(false);
+            [Composer, Int(key)],
+        ) if params == ["I"] => {
+            state
+                .interactions
+                .slots
+                .enter(state.site, Scope::Replace(*key))?;
             return Ok(None);
         }
         (COMPOSER, "endReplaceGroup" | "endReplaceableGroup", false, "V", [Composer]) => {
-            if state.groups.pop() != Some(false) {
+            if !matches!(state.interactions.slots.leave()?, Scope::Replace(_)) {
                 return Err(invalid());
             }
             return Ok(None);
         }
-        (COMPOSER, "updateRememberedValue", false, "V", [Composer, _])
-        | (COMPOSER, "apply", false, "V", [Composer, _, RegisterValue::Property]) => {
+        (COMPOSER, "updateRememberedValue", false, "V", [Composer, value])
+            if params == [OBJECT] =>
+        {
+            state.interactions.slots.update(value)?;
+            return Ok(None);
+        }
+        (COMPOSER, "apply", false, "V", [Composer, _, RegisterValue::Property]) => {
             return Ok(None);
         }
         (NODE, "getConstructor", false, FUNCTION0, [_]) => RegisterValue::Constructor,
@@ -760,16 +781,19 @@ pub(super) fn group_call(
     if (named && name == "startRestartGroup" || binding.is_some_and(|b| b.start == name))
         && params == ["I"]
         && result == owner
-        && matches!(args, [Composer, Int(_)])
+        && let [Composer, Int(key)] = args
     {
-        state.groups.push(true);
+        state
+            .interactions
+            .slots
+            .enter(state.site, Scope::Restart(*key))?;
         return Ok(Some(Composer));
     }
     if (named && name == "endRestartGroup" || binding.is_some_and(|b| b.end == name))
         && params.is_empty()
         && result.starts_with('L')
     {
-        if state.groups.pop() != Some(true) {
+        if !matches!(state.interactions.slots.leave()?, Scope::Restart(_)) {
             return Err(invalid());
         }
         return Ok(Some(Int(0)));
@@ -890,11 +914,27 @@ pub(super) fn group_call(
             return Ok(None);
         }
     }
-    if (named && matches!(name, "changed" | "changedInstance")
-        || binding.is_some_and(|b| b.changed == name))
-        && result == "Z"
-        && params.len() == 1
-    {
+    if named && result == "Z" && params.len() == 1 {
+        let ty = params[0].as_str();
+        let key = match (name, ty, args) {
+            ("changed" | "changedInstance", OBJECT, [Composer, key]) => key,
+            ("changed", "I" | "Z" | "S" | "C" | "B" | "F", [Composer, key @ Int(_)]) => key,
+            (
+                "changed",
+                "J" | "D",
+                [
+                    Composer,
+                    key @ RegisterValue::Wide(_),
+                    RegisterValue::WideHigh,
+                ],
+            ) => key,
+            _ => return Err(invalid()),
+        };
+        return Ok(Some(Int(i32::from(
+            state.interactions.slots.changed(state.site, ty, key)?,
+        ))));
+    }
+    if binding.is_some_and(|b| b.changed == name) && result == "Z" && params.len() == 1 {
         return Ok(Some(Int(1)));
     }
     Err(invalid())

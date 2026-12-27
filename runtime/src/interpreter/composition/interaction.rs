@@ -1,4 +1,4 @@
-// A narrow state bridge for mutableStateOf created outside the content lambda.
+// Values created by the Activity or a remembered initializer use the guest heap.
 // A state change re-evaluates the installed content, never Activity.onCreate.
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ const POLICY: &str = "Landroidx/compose/runtime/SnapshotMutationPolicy;";
 
 #[derive(Default)]
 pub(in crate::interpreter) struct Interactions {
-    values: Vec<RegisterValue>,
+    pub(super) slots: super::remember::Slots,
     changed: bool,
     root: Option<(RegisterValue, String)>,
     callbacks: BTreeMap<u32, RegisterValue>,
@@ -24,6 +24,11 @@ pub(in crate::interpreter) struct Interactions {
 
 impl Interactions {
     pub(in crate::interpreter) fn clear_content(&mut self) {
+        self.slots = Default::default();
+        self.begin_frame();
+    }
+
+    pub(super) fn begin_frame(&mut self) {
         self.root = None;
         self.callbacks.clear();
         self.changed = false;
@@ -33,7 +38,7 @@ impl Interactions {
         self.callbacks
             .values()
             .chain(self.root.iter().map(|(callback, _)| callback))
-            .chain(&self.values)
+            .chain(self.slots.roots())
     }
 
     pub(in crate::interpreter) fn active(&self) -> bool {
@@ -97,21 +102,24 @@ pub(super) fn invoke(
             MUTABLE,
             true,
             [value, Int(0), Int(2), Int(0)],
-        ) if !state.composing
-            && !state.dispatching
+        ) if (!state.composing || bindings.slots.has_pending_read())
+            && (!state.dispatching || state.composing)
             && !state.app.starting
             && params == [OBJECT, POLICY, "I", OBJECT]
             && scalar(value) =>
         {
-            let slot = bindings.values.len();
-            bindings.values.push(value.clone());
-            Some(Ok(Some(MutableState(slot))))
+            let Instance { id, .. } = state.allocate(MUTABLE) else {
+                unreachable!()
+            };
+            state.objects[id].items.push(value.clone());
+            Some(Ok(Some(MutableState(id))))
         }
         (STATE | MUTABLE, "getValue", OBJECT, false, [MutableState(slot)]) if params.is_empty() => {
             Some(
-                bindings
-                    .values
+                state
+                    .objects
                     .get(*slot)
+                    .and_then(|obj| obj.items.first())
                     .cloned()
                     .map(Some)
                     .ok_or(InterpreterError::InvalidOperand),
@@ -120,7 +128,11 @@ pub(super) fn invoke(
         (MUTABLE, "setValue", "V", false, [MutableState(slot), value])
             if params == [OBJECT] && state.dispatching && scalar(value) =>
         {
-            let Some(stored) = bindings.values.get_mut(*slot) else {
+            let Some(stored) = state
+                .objects
+                .get_mut(*slot)
+                .and_then(|obj| obj.items.first_mut())
+            else {
                 return Some(Err(InterpreterError::InvalidOperand));
             };
             if stored != value {

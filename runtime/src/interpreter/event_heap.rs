@@ -50,7 +50,7 @@ impl Execution {
 }
 
 fn instance_id(value: &RegisterValue) -> Option<usize> {
-    if let RegisterValue::Instance { id, .. } = value {
+    if let RegisterValue::Instance { id, .. } | RegisterValue::MutableState(id) = value {
         Some(*id)
     } else {
         None

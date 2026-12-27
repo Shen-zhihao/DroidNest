@@ -341,3 +341,35 @@ fn many_individually_bounded_clicks_do_not_exhaust_the_launch_budget() {
             .unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires samples/compose APK in DROIDNEST_COMPOSE_APK"]
+fn remembers_by_key_and_discards_state_when_the_details_branch_leaves() {
+    let path = std::env::var_os("DROIDNEST_COMPOSE_APK").unwrap();
+    let mut session = Session::open(Path::new(&path));
+    let mut view = session.start();
+    let row = |root: &Value| root["child"]["children"][2]["children"].clone();
+    for (index, expected) in [
+        (1, vec!["Done", "Reset", "Details"]),
+        (2, vec!["Completed", "Reset", "Hide"]),
+        (1, vec!["Ready", "Continue"]),
+        (1, vec!["Done", "Reset", "Details"]),
+        (2, vec!["Completed", "Reset", "Hide"]),
+        (2, vec!["Done", "Reset", "Details"]),
+    ] {
+        let id = row(&view)[index]["targetId"].clone();
+        assert!(id.is_u64(), "{view}");
+        let update = session.click(&id);
+        assert_eq!(update["ack"]["handled"], true, "{update}");
+        view = update["view"].clone();
+        let nodes = row(&view);
+        let texts = nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["text"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, expected);
+        assert_eq!(session.click(&id)["ack"]["handled"], false);
+    }
+}

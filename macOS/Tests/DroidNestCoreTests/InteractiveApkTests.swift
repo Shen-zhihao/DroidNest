@@ -67,10 +67,19 @@ struct InteractiveApkTests {
     #expect(next != first)
     model.sendInput(RuntimeInputEvent(kind: "click", targetID: first), to: compose.id)
     #expect(model.runtimeView(for: compose.id) == done)
-    model.sendInput(RuntimeInputEvent(kind: "click", targetID: next), to: compose.id)
+    let details = try composeTarget(in: done, status: "Done", label: "Details")
+    #expect(details != next)
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: details), to: compose.id)
+    let expanded = try #require(model.runtimeView(for: compose.id))
+    let reset = try composeTarget(in: expanded, status: "Completed", label: "Reset")
+    _ = try composeTarget(in: expanded, status: "Completed", label: "Hide")
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: reset), to: compose.id)
     let restored = try #require(sessions.info(for: compose.id)?.rootView)
     let restoredTarget = try composeTarget(in: restored, status: "Ready", label: "Continue")
     #expect(restoredTarget != next)
+    model.sendInput(RuntimeInputEvent(kind: "click", targetID: restoredTarget), to: compose.id)
+    let reopened = try #require(model.runtimeView(for: compose.id))
+    _ = try composeTarget(in: reopened, status: "Done", label: "Details")
     #expect(model.runtimeView(for: java.id) == original)
   }
 
@@ -80,7 +89,10 @@ struct InteractiveApkTests {
     guard case .layout(.column(let nodes, _, _), _, _, _) = root,
       case .row(let row, _, _) = nodes.last,
       row.first == .text(status),
-      case .button(let current, let id?) = row.last, current == label
+      case .button(_, let id?) = row.first(where: { node in
+        if case .button(let text, _) = node { return text == label }
+        return false
+      })
     else { throw RustRuntimeSessionError.invalidResponse }
     return id
   }
