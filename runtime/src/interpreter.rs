@@ -109,6 +109,7 @@ pub enum InterpreterError {
         program_counter: usize,
     },
     UnsupportedMethod {
+        native: bool,
         class_name: String,
         method_name: String,
         opcode: u8,
@@ -188,6 +189,7 @@ impl fmt::Display for InterpreterError {
                 class_name,
                 method_name,
                 opcode,
+                ..
             } => write!(
                 formatter,
                 "method {class_name}->{method_name} from opcode 0x{opcode:02x} is not supported by the minimal runtime"
@@ -335,7 +337,9 @@ fn run_activity(
             };
             if matches!(
                 error,
-                InterpreterError::ExecutionLimit | InterpreterError::NativeLibrary { .. }
+                InterpreterError::ExecutionLimit
+                    | InterpreterError::NativeLibrary { .. }
+                    | InterpreterError::UnsupportedMethod { native: true, .. }
             ) || site.in_initializer
                 || (site.depth == 0 && !state.composing)
             {
@@ -414,6 +418,9 @@ impl Site {
 #[derive(Default)]
 struct Execution {
     app: application::AppState,
+    native_source: Option<Box<crate::NativeProbe>>,
+    native_methods: Option<crate::native::Bindings>,
+    jni_calls: u32,
     spent: u32,
     array_slots: usize,
     site: Site,
@@ -1476,7 +1483,11 @@ fn invoke_bridge(
             let actual = dex
                 .method_reference(target.method_index)
                 .ok_or(InterpreterError::InvalidMethodReference)?;
-            return Err(unsupported(actual, opcode));
+            return Err(unsupported_target(
+                actual,
+                opcode,
+                target.access_flags & 0x100 != 0,
+            ));
         }
         if state.app.starting || application::is_context_method(method_name) {
             return execute_method(dex, target, call_depth + 1, &arguments, resources, state);
@@ -1487,8 +1498,67 @@ fn invoke_bridge(
     ) {
         return result;
     }
-    if is_static && state.app.application.is_some() {
-        application::initialize_class(dex, class_name, resources, state, call_depth + 1)?;
+    let static_target = if is_static && state.app.application.is_some() {
+        let target = lookup_method(dex, class_name, reference, true);
+        if let Some(method) = target
+            && (method.declaring_class != class_name || method.access_flags & 0x100 != 0)
+        {
+            let caller = &dex
+                .method_reference(state.site.index)
+                .ok_or(InterpreterError::InvalidMethodReference)?
+                .declaring_class;
+            if !static_visible(dex, method, caller, class_name) {
+                return Err(unsupported_target(
+                    reference,
+                    opcode,
+                    method.access_flags & 0x100 != 0,
+                ));
+            }
+        }
+        let owner = target.map_or(class_name, |method| method.declaring_class.as_str());
+        application::initialize_class(dex, owner, resources, state, call_depth + 1)?;
+        target
+    } else {
+        None
+    };
+    if let Some(target) = static_target
+        && target.access_flags & 0x100 != 0
+    {
+        let actual = dex
+            .method_reference(target.method_index)
+            .ok_or(InterpreterError::InvalidMethodReference)?;
+        let unbound = || unsupported_target(actual, opcode, true);
+        let leaf = state
+            .native_methods
+            .as_ref()
+            .and_then(|bindings| bindings.function(target.method_index))
+            .ok_or_else(unbound)?;
+        let mut args = [0; 6];
+        if arguments.len() > args.len() {
+            return Err(unbound());
+        }
+        for (slot, arg) in args.iter_mut().zip(&arguments) {
+            let RegisterValue::Int(n) = arg else {
+                return Err(InterpreterError::InvalidOperand);
+            };
+            *slot = *n;
+        }
+        let value = leaf.call(&args[..arguments.len()]).ok_or_else(unbound)?;
+        state.spent += leaf.cost();
+        if state.spent > MAX_EXECUTION_INSTRUCTIONS {
+            return Err(InterpreterError::ExecutionLimit);
+        }
+        state.jni_calls += 1;
+        return Ok(Some(RegisterValue::Int(value)));
+    }
+    if is_static
+        && class_name == "Ljava/lang/Integer;"
+        && method_name == "toString"
+        && reference.parameter_types == ["I"]
+        && return_type == "Ljava/lang/String;"
+        && let [RegisterValue::Int(n)] = arguments.as_slice()
+    {
+        return Ok(Some(RegisterValue::String(n.to_string())));
     }
     // On the initial Compose attachment the Activity is the decor view's
     // lifecycle / model / saved-state owner, if it implements that interface.
@@ -1823,14 +1893,25 @@ fn invoke_bridge(
         } else {
             None
         };
-    let target = receiver
-        .and_then(|name| lookup_method(dex, name, reference, false))
-        .or_else(|| lookup_method(dex, class_name, reference, is_static));
+    let target = if is_static && state.app.application.is_some() {
+        if static_target.is_none() && dex.find_class(class_name).is_some() {
+            return Err(unsupported(reference, opcode));
+        }
+        static_target
+    } else {
+        receiver
+            .and_then(|name| lookup_method(dex, name, reference, false))
+            .or_else(|| lookup_method(dex, class_name, reference, is_static))
+    };
     if state.app.application.is_some()
         && let Some(method) = target
         && (method.code.is_none() || method.access_flags & 0x500 != 0)
     {
-        return Err(unsupported(reference, opcode));
+        return Err(unsupported_target(
+            reference,
+            opcode,
+            method.access_flags & 0x100 != 0,
+        ));
     }
     if let Some(method) = target.filter(|m| m.code.is_some()) {
         return execute_method(dex, method, call_depth + 1, &arguments, resources, state);
@@ -1856,7 +1937,16 @@ fn invoke_bridge(
 }
 
 fn unsupported(reference: &DexMethodReference, opcode: u8) -> InterpreterError {
+    unsupported_target(reference, opcode, false)
+}
+
+fn unsupported_target(
+    reference: &DexMethodReference,
+    opcode: u8,
+    native: bool,
+) -> InterpreterError {
     InterpreterError::UnsupportedMethod {
+        native,
         class_name: reference.declaring_class.clone(),
         method_name: reference.name.clone(),
         opcode,
@@ -1870,6 +1960,21 @@ fn find_method<'a>(
     is_static: bool,
 ) -> Option<&'a DexMethod> {
     lookup_method(dex, class_name, reference, is_static).filter(|m| m.code.is_some())
+}
+
+fn static_visible(dex: &DexFile, method: &DexMethod, caller: &str, owner: &str) -> bool {
+    fn package(class: &str) -> &str {
+        class.rsplit_once('/').map_or("", |(name, _)| name)
+    }
+    let declaring = &method.declaring_class;
+    let same_package = package(declaring) == package(caller);
+    match method.access_flags & 7 {
+        1 => true,
+        2 => declaring == caller && declaring == owner,
+        4 => same_package || dex.is_subtype(caller, declaring),
+        0 => same_package && package(owner) == package(declaring),
+        _ => false,
+    }
 }
 
 // Keep an abstract or native override distinct from an absent declaration.
@@ -1893,7 +1998,7 @@ fn lookup_method<'a>(
         }) {
             return Some(method);
         }
-        if reference.name == "<init>" || is_static {
+        if matches!(reference.name.as_str(), "<init>" | "<clinit>") {
             break;
         }
         current = class.superclass.as_deref()?;

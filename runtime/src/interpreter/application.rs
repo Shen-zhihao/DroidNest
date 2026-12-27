@@ -61,14 +61,31 @@ pub struct ActivitySession<'a> {
     loaded: &'a LoadedActivity,
     state: Option<Box<Execution>>,
     pinned: usize,
+    jni_calls: u32,
 }
 
 impl<'a> ActivitySession<'a> {
     pub fn start(
         loaded: &'a LoadedActivity,
     ) -> Result<(Self, String, ActivityExecution), InterpreterError> {
+        Self::start_with_probe(loaded, &mut None)
+    }
+
+    /// Match libraries against the same open archive as the DEX. On failure
+    /// return the probe to the caller for optional read-only diagnostics.
+    pub fn start_with_probe(
+        loaded: &'a LoadedActivity,
+        probe: &mut Option<crate::NativeProbe>,
+    ) -> Result<(Self, String, ActivityExecution), InterpreterError> {
         let mut state = Box::<Execution>::default();
-        let (name, execution) = begin_launch(loaded, &mut state)?;
+        state.native_source = probe.take().map(Box::new);
+        let result = begin_launch(loaded, &mut state);
+        if result.is_err() {
+            *probe = state.native_source.take().map(|p| *p);
+        } else if state.native_methods.is_some() {
+            state.native_source = None;
+        }
+        let (name, execution) = result?;
         state.pinned_array_slots = state.array_slots;
         let active = !execution.root_view.is_diagnostic()
             && (state.widgets.has_actions() || state.interactions.active());
@@ -76,6 +93,7 @@ impl<'a> ActivitySession<'a> {
             Self {
                 loaded,
                 pinned: state.objects.len(),
+                jni_calls: state.jni_calls,
                 state: active.then_some(state),
             },
             name,
@@ -83,11 +101,18 @@ impl<'a> ActivitySession<'a> {
         ))
     }
 
+    /// Successful guest JNI calls in the most recent launch or click.
+    pub fn interpreted_jni_calls(&self) -> Option<u32> {
+        (self.jni_calls != 0).then_some(self.jni_calls)
+    }
+
     pub fn click(&mut self, target: u32) -> Result<Option<crate::BasicView>, InterpreterError> {
+        self.jni_calls = 0;
         let Some(mut state) = self.state.take() else {
             return Ok(None);
         };
         state.spent = 0;
+        state.jni_calls = 0;
         // A failed callback may have partially mutated guest objects. Retire
         // the heap on failure rather than publishing or replaying those writes.
         let update = if state.interactions.active() {
@@ -95,6 +120,12 @@ impl<'a> ActivitySession<'a> {
         } else {
             super::widgets::click(&mut state, self.loaded, target)?
         };
+        // A listener may initialize a native helper on first use. Its
+        // validated bindings outlive the archive but never the session.
+        if state.native_methods.is_some() {
+            state.native_source = None;
+        }
+        self.jni_calls = state.jni_calls;
         if update.is_none() || state.widgets.has_actions() || state.interactions.active() {
             if update.is_some() {
                 state.finish_event(self.pinned);

@@ -286,6 +286,10 @@ impl DexFile {
             .get(usize::try_from(type_index).ok()?)
             .map(String::as_str)
     }
+
+    pub(crate) fn contains_type(&self, name: &str) -> bool {
+        self.type_descriptors.iter().any(|ty| ty == name)
+    }
 }
 
 // Platform classes are normally absent from the APK's class definitions.

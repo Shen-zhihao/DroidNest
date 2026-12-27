@@ -1,4 +1,7 @@
 // Opt-in compatibility diagnostics. No guest library is extracted, mapped or run.
+mod arithmetic;
+mod leaf;
+pub(crate) use leaf::Bindings;
 mod metadata;
 
 use crate::{DexFile, InterpreterError};

@@ -10,9 +10,9 @@ The SwiftUI and AppKit host owns application lifecycle, windows, menus, file ass
 
 ## Runtime
 
-The Rust runtime owns APK inspection, package identity, installation state, process lifecycle, Android API adapters, native library loading, and compatibility diagnostics. The first runtime implementation targets Apple Silicon and `arm64-v8a`.
+The Rust runtime owns APK inspection, package identity, installation state, process lifecycle, Android API adapters, bounded JNI interpretation, and compatibility diagnostics. The first runtime implementation targets Apple Silicon and `arm64-v8a`.
 
-The first host-to-runtime seam is a process boundary: the macOS host runs `droidnest-runtime inspect <apk-path>` for import and `droidnest-runtime session <apk-path>` for the initial lifecycle session. The session reads `classes.dex`, resolves the launch Activity, interprets a small entry-method subset, builds a serializable View tree, and exchanges lifecycle and View events through the JSON envelopes described in [runtime-protocol.md](runtime-protocol.md). The host renders that tree in a native macOS window. Package inspection and the supported DEX path are bounded by explicit runtime errors rather than raw diagnostics.
+The first host-to-runtime seam is a process boundary: the macOS host runs `droidnest-runtime inspect <apk-path>` for import and `droidnest-runtime session <apk-path>` for the initial lifecycle session. The session finds the DEX containing the launch Activity, interprets a small entry-method subset, builds a serializable View tree, and exchanges lifecycle and View events through the JSON envelopes described in [runtime-protocol.md](runtime-protocol.md). The host renders that tree in a native macOS window. Package inspection and the supported DEX path are bounded by explicit runtime errors rather than raw diagnostics.
 
 ## Rendering
 

@@ -373,3 +373,24 @@ fn remembers_by_key_and_discards_state_when_the_details_branch_leaves() {
         assert_eq!(session.click(&id)["ack"]["handled"], false);
     }
 }
+
+#[test]
+#[ignore = "requires Gradle/NDK samples/jni APK in DROIDNEST_JNI_APK"]
+fn jni_leaf_counter_returns_values_to_the_activity_and_click_listener() {
+    let path = std::env::var_os("DROIDNEST_JNI_APK").unwrap();
+    let mut session = Session::open(Path::new(&path));
+    let first = session.start();
+    assert_eq!(first["children"][0]["text"], "JNI counter");
+    assert_eq!(first["children"][1]["text"], "13", "{first}");
+    let buttons = &first["children"][2]["children"];
+    assert_eq!(buttons[0]["text"], "-7");
+    assert_eq!(buttons[1]["text"], "+7");
+    for (index, count) in [(1, "20"), (0, "13"), (0, "6"), (0, "-1"), (1, "6")] {
+        let id = &buttons[index]["targetId"];
+        assert!(id.is_u64());
+        let event = session.click(id);
+        assert_eq!(event["ack"]["handled"], true, "{event}");
+        assert_eq!(event["interpretedJniCalls"], 1);
+        assert_eq!(event["view"]["children"][1]["text"], count);
+    }
+}

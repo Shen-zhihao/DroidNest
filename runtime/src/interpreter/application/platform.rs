@@ -50,6 +50,26 @@ pub(super) fn invoke(
             }
             _ => None,
         };
+        if let Some(name) = library.as_deref()
+            && let Some(caller) = dex.method_reference(state.site.index)
+            && caller.name == "<clinit>"
+            && caller.parameter_types.is_empty()
+            && caller.return_type == "V"
+        {
+            let class = &caller.declaring_class;
+            if state.native_methods.is_none()
+                && let Some(source) = &mut state.native_source
+            {
+                state.native_methods = source.bind(dex, class, name);
+            }
+            if state
+                .native_methods
+                .as_ref()
+                .is_some_and(|methods| methods.owns(class, name))
+            {
+                return Some(Ok(None));
+            }
+        }
         return Some(Err(InterpreterError::NativeLibrary {
             caller: state.site.index,
             operation: format!("{owner}->{name}"),

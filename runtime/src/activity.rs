@@ -221,10 +221,12 @@ impl SessionApk {
         let manifest = read_manifest_info(&mut archive).map_err(ActivityLoadError::Package)?;
         let info = package_info(&archive, &manifest);
         let activity = load_activity(&mut archive, manifest)?;
+        let native_probe = (report || NativeProbe::has_candidate(&activity.dex, &info.abis))
+            .then_some(NativeProbe(archive));
         Ok(Self {
             info,
             activity,
-            native_probe: report.then_some(NativeProbe(archive)),
+            native_probe,
         })
     }
 }

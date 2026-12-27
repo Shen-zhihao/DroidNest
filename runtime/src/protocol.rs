@@ -116,6 +116,12 @@ pub struct RuntimeActivityState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSessionEvent {
     pub event: String,
+    #[serde(
+        rename = "interpretedJniCalls",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub interpreted_jni_calls: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "requestId")]
     pub request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +143,7 @@ pub struct RuntimeSessionEvent {
 impl RuntimeSessionEvent {
     pub fn ready(data: RuntimeSessionData) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "ready".to_string(),
             request_id: None,
             data: Some(data),
@@ -151,6 +158,7 @@ impl RuntimeSessionEvent {
 
     pub fn view(view: BasicView) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "view".to_string(),
             request_id: None,
             data: None,
@@ -165,6 +173,7 @@ impl RuntimeSessionEvent {
 
     pub fn activity_state(class_name: impl Into<String>, state: impl Into<String>) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "activity".to_string(),
             request_id: None,
             data: None,
@@ -182,6 +191,7 @@ impl RuntimeSessionEvent {
 
     pub fn stopped() -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "stopped".to_string(),
             request_id: None,
             data: None,
@@ -196,6 +206,7 @@ impl RuntimeSessionEvent {
 
     pub fn failure(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "error".to_string(),
             request_id: None,
             data: None,
@@ -237,6 +248,7 @@ impl RuntimeSessionEvent {
             }
         };
         Self {
+            interpreted_jni_calls: None,
             event: "ack".to_string(),
             request_id: Some(request_id),
             data: None,
@@ -258,6 +270,7 @@ impl RuntimeSessionEvent {
         text: Option<String>,
     ) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "clipboard".to_string(),
             request_id: Some(request_id.into()),
             data: None,
@@ -280,6 +293,7 @@ impl RuntimeSessionEvent {
         text: Option<String>,
     ) -> Self {
         Self {
+            interpreted_jni_calls: None,
             event: "storage".to_string(),
             request_id: Some(request_id.into()),
             data: None,

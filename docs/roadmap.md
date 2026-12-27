@@ -29,7 +29,8 @@
 - [x] Render the first frame of the SDK-built Java Views and Kotlin Compose samples
 - [ ] Support general Android resources and multiple Activities
 - [x] Check packaged ELF variants, direct library dependencies and JNI export names after a blocked launch
-- [ ] Add JNI and selected `arm64-v8a` native libraries
+- [x] Interpret self-contained ARM64 JNI integer functions on launch and click
+- [ ] Expand JNI to include managed strings and selected `arm64-v8a` native libraries
 - [ ] Add app storage, clipboard, keyboard, mouse, and network
 - [x] Record verified APK results in the [compatibility matrix](compatibility-matrix.md)
 - [x] Dispatch registered Java button clicks into the APK and refresh the owning window

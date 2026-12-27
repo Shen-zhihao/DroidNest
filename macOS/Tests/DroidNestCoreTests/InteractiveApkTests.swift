@@ -97,3 +97,51 @@ struct InteractiveApkTests {
     return id
   }
 }
+
+@MainActor
+struct JniCounterTests {
+  @Test(
+    .enabled(
+      if: ["DROIDNEST_RUNTIME_PATH", "DROIDNEST_JNI_APK"].allSatisfy {
+        ProcessInfo.processInfo.environment[$0]?.isEmpty == false
+      }))
+  func opensCounterFromTheFileHandlerAndUpdatesItInPlace() async throws {
+    let directory = try TemporaryDirectory()
+    let sessions = RuntimeSessionCoordinator(
+      storageRootURL: directory.url.appendingPathComponent("data"))
+    defer { sessions.stopAll() }
+    let model = AppModel(
+      importer: ApkImporter(
+        inspector: RustRuntimeInspector(),
+        importsDirectory: directory.url.appendingPathComponent("Imports")),
+      sessionCoordinator: sessions,
+      artifactStore: ApkArtifactStore(fileURL: directory.url.appendingPathComponent("catalog.json"))
+    )
+    let delegate = DroidNestAppDelegate()
+    let path = try #require(ProcessInfo.processInfo.environment["DROIDNEST_JNI_APK"])
+    delegate.configureOpenHandler { model.importPackages(from: .success($0), launchFirst: true) }
+    #expect(delegate.application(NSApplication.shared, openFile: path))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+    while model.isImporting && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(!model.isImporting)
+    let artifact = try #require(model.selectedArtifact)
+    #expect(artifact.packageInfo.packageName == "dev.droidnest.counter")
+    var expected = 13
+    for delta in [7, -7, -7, -7, 7] {
+      guard case .column(let nodes, _, _) = model.runtimeView(for: artifact.id),
+        nodes.count == 3, case .row(let buttons, _, _) = nodes[2],
+        buttons.count == 2, case .button(let label, let target?) = buttons[delta > 0 ? 1 : 0]
+      else { throw RustRuntimeSessionError.invalidResponse }
+      #expect(nodes[1] == .text(String(expected)))
+      #expect(label == (delta > 0 ? "+7" : "-7"))
+      model.sendInput(RuntimeInputEvent(kind: "click", targetID: target), to: artifact.id)
+      expected += delta
+      guard case .column(let updated, _, _) = sessions.info(for: artifact.id)?.rootView,
+        updated.count == 3
+      else { throw RustRuntimeSessionError.invalidResponse }
+      #expect(updated[1] == .text(String(expected)))
+    }
+  }
+}

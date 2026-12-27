@@ -24,6 +24,8 @@ The `session` command inspects the APK, loads the launcher's DEX and emits `read
 
 Use `ActivitySession::start` to keep the guest heap available for button callbacks and `ActivitySession::click` to obtain a refreshed View. Use `launch_apk` for a single snapshot from a launch with Application initialization, shared state and bounded redirects. The lower-level `interpret_activity_on_create` functions run an Activity in isolation for focused tests. See the [APK compatibility matrix](../docs/compatibility-matrix.md) for runnable Java Views and Kotlin Compose samples and the current native library boundary.
 
+To use the bounded JNI subset from Rust, open the archive with `SessionApk::open` and pass `&package.activity` and `&mut package.native_probe` to `ActivitySession::start_with_probe`. The DEX-only entry points do not hold library bytes. See [bounded JNI integer calls](../docs/runtime-protocol.md#bounded-jni-integer-calls).
+
 ## Modules
 
 - `src/apk.rs` opens the APK, collects native ABIs from `lib/<abi>/*.so`, reads the manifest entry, and builds `ApkInfo`.
@@ -36,6 +38,7 @@ Use `ActivitySession::start` to keep the guest heap available for button callbac
 - `src/interpreter/widgets.rs` preserves View identity and dispatches Android click listeners.
 - `src/interpreter/composition.rs` binds content callbacks and supports a limited state-driven refresh after a Kotlin button callback. See the [APK matrix](../docs/compatibility-matrix.md) for the Kotlin sample.
 - `src/view.rs` defines the serializable basic View model.
+- `src/native/leaf.rs` checks standalone ARM64 exports and `src/native/arithmetic.rs` interprets the supported integer instructions.
 - `src/native.rs` adds optional read-only ELF and JNI diagnostics for blocked library requests during Application or Activity startup. The local macOS bundle includes the [elf crate license](third-party/elf-LICENSE-MIT).
 - `src/protocol.rs` defines the JSON response and session event envelopes.
 - `src/main.rs` implements the `droidnest-runtime` CLI.

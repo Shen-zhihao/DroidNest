@@ -96,6 +96,20 @@ On startup failure the session emits an `error` with `error.startup`. There is n
 - `phase` identifies `resolve`, `classInitializer`, `<init>`, `attachBaseContext`, `onCreate` or `queuedTask`. `operation` identifies the blocked operation. `method` names the executing method when available. `programCounter` is a DEX code-unit offset, `opcode` is a number and `depth` includes suspended initializers. These location fields may be null when no instruction ran.
 - `library` is optional and restricted to short library identifiers supplied to `System.loadLibrary`. Paths passed to `System.load` are omitted. Neither call loads native code.
 
+### Bounded JNI integer calls
+
+A normal session can interpret a small subset of `arm64-v8a` JNI leaf functions in Rust. The runtime reads the selected bytes directly from the same APK archive as the DEX. It never calls a host linker, grants executable permissions or jumps to a guest address. No Android image or host-side NDK installation is needed to run the built fixture.
+
+- The declaring class must request its own library from `<clinit>`. A session supports one standalone library, up to 1 MiB compressed and decompressed, with 1–32 static native methods. Each signature must return a Java `int` and accept up to six `int` arguments. A DEX containing the `CriticalNative` marker is conservatively excluded because it can use a different calling convention.
+- Binding checks the little-endian ARM64 ELF, disjoint 4 KiB page mappings, dynamic symbol and string tables, GNU or SysV symbol lookup and the JNI names. All declarations must bind to distinct exports. Libraries using platform dependencies, relocations, initialization hooks, versions, dynamic registration or additional exports fall outside this subset.
+- Each function consists of up to 16 instructions including a final `RET`. The interpreter accepts a subset of 32-bit moves, adds, subtracts and multiply-adds. Parameters begin in `w2`, the result is read from `w0` and arithmetic wraps at 32 bits. Initial reads of the JNI environment and class arguments are unavailable. There is no guest memory access, stack, branch, system call or `JNIEnv` function table. A full validation pass precedes binding. The runtime charges the interpreted instructions to the calling event.
+- When the first active use happens on a click, the session retains the archive until the binding can be made. The session keeps validated instruction data for subsequent clicks. Unsupported libraries remain `native_library_unsupported`. An unbound native method fails with `unsupported_method`.
+- A successful `view` or click `ack` can include `interpretedJniCalls`, the number of completed JNI calls in that event. The field is absent for zero calls. `--native-report` controls failure diagnostics only.
+
+```json
+{"event":"view","interpretedJniCalls":1,"view":{"type":"text","text":"13"}}
+```
+
 ### Optional native library report
 
 The verifier passes `--native-report`. Normal macOS sessions leave it off. After a named `System.loadLibrary` request blocks Application or Activity startup, the runtime can add `error.nativeReport` to the original rejection. An Activity-level rejection keeps its `native_library_unsupported` code and omits `error.startup`. No guest code is loaded. `inspect` and `ready` remain unchanged.

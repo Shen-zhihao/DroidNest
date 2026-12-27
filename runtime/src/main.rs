@@ -142,11 +142,14 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                                     ("click", Some(target), Some(running)) => running.click(target),
                                     _ => Ok(None),
                                 };
-                            if print_input_event(
-                                RuntimeSessionEvent::input_result(request_id, input.kind, result),
-                                &mut session,
-                            ) != ExitCode::SUCCESS
-                            {
+                            let mut response =
+                                RuntimeSessionEvent::input_result(request_id, input.kind, result);
+                            if response.view.is_some() {
+                                response.interpreted_jni_calls = session
+                                    .as_ref()
+                                    .and_then(ActivitySession::interpreted_jni_calls);
+                            }
+                            if print_input_event(response, &mut session) != ExitCode::SUCCESS {
                                 return ExitCode::from(2);
                             }
                         }
@@ -308,13 +311,16 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                         }
                         continue;
                     }
-                    let probe = native_probe.take();
+
                     let (running, active_activity_class, execution) =
-                        match ActivitySession::start(&loaded_activity) {
+                        match ActivitySession::start_with_probe(&loaded_activity, &mut native_probe)
+                        {
                             Ok(result) => result,
                             Err(error) => {
-                                let diagnostics =
-                                    probe.and_then(|p| p.for_failure(&loaded_activity.dex, &error));
+                                let diagnostics = native_probe
+                                    .take()
+                                    .filter(|_| report)
+                                    .and_then(|p| p.for_failure(&loaded_activity.dex, &error));
                                 let mut event = RuntimeSessionEvent::launch_failure(error);
                                 if let Some(payload) = &mut event.error {
                                     payload.native_report = diagnostics;
@@ -329,12 +335,11 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                     match lifecycle.start() {
                         Ok(states) => {
                             lifecycle.set_class_name(active_activity_class);
+                            let mut view = RuntimeSessionEvent::view(execution.root_view);
+                            view.interpreted_jni_calls = running.interpreted_jni_calls();
                             session = Some(running);
                             if !emit_activity_states_with_states(&lifecycle, &states[..1])
-                                || print_session_event(
-                                    RuntimeSessionEvent::view(execution.root_view),
-                                    0,
-                                ) != ExitCode::SUCCESS
+                                || print_session_event(view, 0) != ExitCode::SUCCESS
                                 || !emit_activity_states_with_states(&lifecycle, &states[1..])
                             {
                                 return ExitCode::from(2);
