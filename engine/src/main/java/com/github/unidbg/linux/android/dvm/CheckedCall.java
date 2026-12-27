@@ -24,16 +24,32 @@ public final class CheckedCall {
         vm.getJNIEnv().getPointer(0).setPointer(11 * Long.BYTES, check);
     }
 
-    public static Number invoke(AndroidEmulator cpu, DvmClass type, String method, Object[] args) {
+    public static Object invoke(AndroidEmulator cpu, DvmClass type, String method, Object[] args) {
         BaseVM vm = (BaseVM) cpu.getDalvikVM();
         try {
             Number result = DvmObject.callJniMethod(cpu, vm, type, type, method, args);
             long pc = cpu.getBackend().reg_read(Arm64Const.UC_ARM64_REG_PC).longValue();
-            if (vm.throwable != null || pc != cpu.getReturnAddress() || result == null) {
+            if (pc != cpu.getReturnAddress() || result == null) {
                 throw new IllegalStateException("JNI did not return normally: " + method
                         + " at 0x" + Long.toHexString(pc));
             }
-            return result;
+            if (vm.throwable != null) {
+                String exception = vm.throwable.getObjectType().getClassName();
+                if (exception.equals("java/lang/IllegalArgumentException")) {
+                    throw new IllegalArgumentException("JNI rejected arguments");
+                }
+                throw new IllegalStateException("unhandled JNI exception " + exception);
+            }
+            if (method.endsWith(")Ljava/lang/String;")) {
+                if (result.intValue() == 0) return null;
+                DvmObject<?> local = vm.getObject(result.intValue());
+                if (local instanceof StringObject text) return text.getValue();
+                throw new IllegalStateException("invalid JNI string reference");
+            }
+            if (method.endsWith(")I")) return result.intValue();
+            if (method.endsWith(")J")) return result.longValue();
+            if (method.endsWith(")V")) return null;
+            throw new UnsupportedOperationException("unsupported native result");
         } finally {
             vm.deleteLocalRefs();
         }

@@ -13,6 +13,8 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.commons.GeneratorAdapter;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -111,15 +113,16 @@ public final class ApkClasses implements DexExceptionHandler {
                     target.visitCode();
                     target.visitLdcInsn(reader.getClassName());
                     target.visitLdcInsn(name);
-                    if ((flags & Opcodes.ACC_STATIC) != 0 && desc.equals("()I")) {
-                        target.visitMethodInsn(Opcodes.INVOKESTATIC, BRIDGE, "integer",
-                                "(Ljava/lang/String;Ljava/lang/String;)I", false);
-                        target.visitInsn(Opcodes.IRETURN);
-                    } else if ((flags & Opcodes.ACC_STATIC) != 0 && desc.equals("(Ljava/lang/String;)V")) {
-                        target.visitVarInsn(Opcodes.ALOAD, 0);
-                        target.visitMethodInsn(Opcodes.INVOKESTATIC, BRIDGE, "stringToVoid",
-                                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", false);
-                        target.visitInsn(Opcodes.RETURN);
+                    if ((flags & Opcodes.ACC_STATIC) != 0 && NativeEngine.supports(desc)) {
+                        var method = new GeneratorAdapter(target, flags, name, desc);
+                        method.push(desc);
+                        method.loadArgArray();
+                        method.visitMethodInsn(Opcodes.INVOKESTATIC, BRIDGE, "invoke",
+                                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+                        var result = Type.getReturnType(desc);
+                        if (result == Type.VOID_TYPE) method.pop();
+                        else method.unbox(result);
+                        method.returnValue();
                     } else {
                         target.visitMethodInsn(Opcodes.INVOKESTATIC, BRIDGE, "unsupported",
                                 "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/UnsatisfiedLinkError;", false);

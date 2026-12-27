@@ -82,12 +82,29 @@ public final class NativeEngine implements AutoCloseable {
         }
     }
 
-    public Object invoke(String owner, String name, String descriptor, Object[] args) {
-        boolean returnsInt = descriptor.equals("()I") && args.length == 0;
-        boolean stringToVoid = descriptor.equals("(Ljava/lang/String;)V")
-                && args.length == 1 && args[0] instanceof String;
-        if (module == null || (!returnsInt && !stringToVoid)) {
-            throw new UnsatisfiedLinkError(name + descriptor);
+    static boolean supports(String descriptor) {
+        return switch (descriptor) {
+            case "()I", "(Ljava/lang/String;)V", "(Ljava/lang/String;)J",
+                    "(JLjava/lang/String;)Ljava/lang/String;", "(JI)Ljava/lang/String;", "(J)V" -> true;
+            default -> false;
+        };
+    }
+
+    // The application may poll from a coroutine while the UI is active.
+    // One CPU and one local-reference table serve this process.
+    public synchronized Object invoke(String owner, String name, String descriptor, Object[] args) {
+        if (module == null || !supports(descriptor)) throw new UnsatisfiedLinkError(name + descriptor);
+        var parameters = org.objectweb.asm.Type.getArgumentTypes(descriptor);
+        if (args.length != parameters.length) throw new IllegalArgumentException("wrong native arity");
+        for (int index = 0; index < args.length; index++) {
+            Object value = args[index];
+            boolean valid = switch (parameters[index].getDescriptor()) {
+                case "I" -> value instanceof Integer;
+                case "J" -> value instanceof Long;
+                case "Ljava/lang/String;" -> value == null || value instanceof String;
+                default -> false;
+            };
+            if (!valid) throw new IllegalArgumentException("wrong native argument type");
         }
         DvmClass type = vm.resolveClass(owner);
         String signature = name + descriptor;
@@ -103,10 +120,10 @@ public final class NativeEngine implements AutoCloseable {
         Entry entry = new Entry();
         cpu.getBackend().hook_add_new(entry, address, address, null);
         try {
-            Number value = CheckedCall.invoke(cpu, type, signature, args);
+            Object value = CheckedCall.invoke(cpu, type, signature, args);
             if (!entry.hit) throw new IllegalStateException("JNI entry was not reached");
             calls++;
-            return returnsInt ? value.intValue() : null;
+            return value;
         } finally {
             entry.detach();
         }

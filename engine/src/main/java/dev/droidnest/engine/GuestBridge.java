@@ -32,19 +32,16 @@ public final class GuestBridge {
         engine.load(name);
     }
 
-    public static int integer(String owner, String name) {
-        return (int) engine.invoke(owner, name, "()I", new Object[0]);
-    }
-
-    public static void stringToVoid(String owner, String name, String arg) {
+    public static Object invoke(String owner, String name, String descriptor, Object[] args) {
         int before = engine.logWrites();
-        engine.invoke(owner, name, "(Ljava/lang/String;)V", new Object[]{arg});
-        if (engine.logWrites() > before && name.equals("init") &&
-                owner.equals("app/airhand/android/core/Native")) {
+        Object result = engine.invoke(owner, name, descriptor, args);
+        if (engine.logWrites() > before && name.equals("init") && descriptor.equals("(Ljava/lang/String;)V")
+                && owner.equals("app/airhand/android/core/Native")) {
             loggedInitialization = StackWalker.getInstance().walk(frames -> frames.anyMatch(frame ->
                     frame.getClassName().equals(System.getProperty("droidnest.application")) &&
                     frame.getMethodName().equals("onCreate")));
         }
+        return result;
     }
 
     public static UnsatisfiedLinkError unsupported(String owner, String name) {
