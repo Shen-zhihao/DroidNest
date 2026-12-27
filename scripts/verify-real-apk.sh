@@ -36,7 +36,7 @@ def classify(node):
             return "rendered", None
     if kind == "spacer":
         return "layoutOnly", None
-    if kind in ("text", "button") and isinstance(node.get("text"), str):
+    if kind in ("text", "button") and isinstance(node.get("text"), str) and node["text"].strip():
         return "rendered", None
     if kind == "image" and (node.get("systemName") or node.get("system_name")):
         return "rendered", None
@@ -118,7 +118,7 @@ result = {
 }
 print(json.dumps(result, ensure_ascii=False, indent=2))
 if (inspection.returncode or session.returncode or inspect.get("ok") is not True
-        or errors or not lifecycle or kind == "missing" or not launch or directory.exists()
+        or errors or not lifecycle or kind != "rendered" or not launch or directory.exists()
         or data.get("package") != inspect.get("data")):
     raise SystemExit(1)
 PY

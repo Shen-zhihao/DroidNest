@@ -106,16 +106,25 @@ class VerifyApkTests(unittest.TestCase):
 
     def test_spacer_only_is_a_layout_without_visible_controls(self):
         code, report = self.verify({"type": "spacer", "width": 0, "height": 4})
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(report["viewKind"], "layoutOnly")
         self.assertIsNone(report["renderedView"])
 
     def test_nested_diagnostic_keeps_the_structured_operation(self):
         diagnostic = {"type": "diagnostic", "detail": "localized", "firstUnsupportedOperation": "op"}
         code, report = self.verify({"type": "column", "children": [diagnostic]})
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(report["firstUnsupportedOperation"], "op")
         self.assertEqual(report["viewKind"], "diagnostic")
+
+    def test_blank_text_and_nested_diagnostic_fail_acceptance(self):
+        blank = {"type": "text", "text": "   "}
+        self.assertEqual(self.verify(blank)[0], 1)
+        tree = {"type": "row", "children": [
+            {"type": "text", "text": "App"},
+            {"type": "scroll", "child": {"type": "diagnostic", "detail": "blocked"}},
+        ]}
+        self.assertEqual(self.verify(tree)[0], 1)
 
     def test_redirect_requires_one_consistent_active_class_and_no_errors(self):
         view = {"type": "text", "text": "Ready"}
