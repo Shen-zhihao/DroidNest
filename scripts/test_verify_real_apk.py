@@ -1,6 +1,9 @@
 """Exercise the verifier against deterministic session transcripts without an APK."""
 
+import base64
 import json
+import struct
+import zlib
 import os
 from pathlib import Path
 import subprocess
@@ -125,6 +128,21 @@ class VerifyApkTests(unittest.TestCase):
             {"type": "scroll", "child": {"type": "diagnostic", "detail": "blocked"}},
         ]}
         self.assertEqual(self.verify(tree)[0], 1)
+
+    def test_invalid_frame_payload_fails_acceptance(self):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+        header = struct.pack(">IIBBBBB", 400, 760, 8, 6, 0, 0, 0)
+        raw = b"".join(b"\0" + bytes([index % 256, 113, 150, 255]) * 400 for index in range(760))
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        view = {"type": "frame", "sequence": 1, "width": 400, "height": 760,
+                "png": base64.b64encode(png).decode()}
+        self.assertEqual(self.verify(view)[0], 0)
+        self.assertEqual(self.verify(dict(view, width=90000))[0], 1)
+        self.assertEqual(self.verify(dict(view, png="invalid"))[0], 1)
+        self.assertEqual(self.verify(dict(view, png=view["png"][:-8]))[0], 1)
+        self.assertEqual(self.verify(dict(view, sequence=2))[0], 1)
 
     def test_redirect_requires_one_consistent_active_class_and_no_errors(self):
         view = {"type": "text", "text": "Ready"}

@@ -1,3 +1,5 @@
+mod engine;
+
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -97,6 +99,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
     let activity_class_name = loaded_activity.class_name.clone();
     let mut launch_failure: Option<RuntimeSessionEvent> = None;
     let mut session: Option<ActivitySession<'_>> = None;
+    let mut worker: Option<engine::Worker> = None;
     let mut lifecycle = ActivityLifecycle::new(activity_class_name.clone());
     let session_data = RuntimeSessionData {
         package: info,
@@ -129,6 +132,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
             }
             Ok(_) => match serde_json::from_str::<RuntimeCommand>(line.trim()) {
                 Ok(command) if command.command == "shutdown" => {
+                    drop(worker.take());
                     if launch_failure.is_none() && !emit_activity_states(&mut lifecycle) {
                         return ExitCode::from(2);
                     }
@@ -137,6 +141,32 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                 Ok(command) if command.command == "input" => {
                     match (command.request_id, command.input) {
                         (Some(request_id), Some(input)) => {
+                            if let Some(running) = &mut worker {
+                                let response = match running.input(&input) {
+                                    Ok(frame) => {
+                                        let calls = frame.as_ref().map(|p| p.calls);
+                                        let mut reply = RuntimeSessionEvent::input_result(
+                                            request_id,
+                                            input.kind,
+                                            Ok(frame.map(|p| p.view)),
+                                        );
+                                        reply.interpreted_jni_calls = calls;
+                                        reply
+                                    }
+                                    Err(_) => {
+                                        let mut failure = RuntimeSessionEvent::failure(
+                                            "engine_input_failed",
+                                            "Android frame unavailable",
+                                        );
+                                        failure.request_id = Some(request_id);
+                                        return print_session_event(failure, 1);
+                                    }
+                                };
+                                if print_input_event(response, &mut session) != ExitCode::SUCCESS {
+                                    return ExitCode::from(2);
+                                }
+                                continue;
+                            }
                             let result =
                                 match (input.kind.as_str(), input.target_id, session.as_mut()) {
                                     ("click", Some(target), Some(running)) => running.click(target),
@@ -312,6 +342,33 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                         continue;
                     }
 
+                    match engine::Worker::start(&path, &loaded_activity) {
+                        Ok(Some((running, packet))) => {
+                            let states = lifecycle.start().expect("loaded activity");
+                            let mut view = RuntimeSessionEvent::view(packet.view);
+                            view.interpreted_jni_calls = Some(packet.calls);
+                            worker = Some(running);
+                            if !emit_activity_states_with_states(&lifecycle, &states[..1])
+                                || print_session_event(view, 0) != ExitCode::SUCCESS
+                                || !emit_activity_states_with_states(&lifecycle, &states[1..])
+                            {
+                                return ExitCode::from(2);
+                            }
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            let event = RuntimeSessionEvent::failure(
+                                "engine_startup_failed",
+                                "Android worker failed",
+                            );
+                            launch_failure = Some(event.clone());
+                            if print_session_event(event, 0) != ExitCode::SUCCESS {
+                                return ExitCode::from(2);
+                            }
+                            continue;
+                        }
+                    }
                     let (running, active_activity_class, execution) =
                         match ActivitySession::start_with_probe(&loaded_activity, &mut native_probe)
                         {
@@ -358,6 +415,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool) -> Ex
                 }
                 Ok(command) if command.command == "stop_activity" => match lifecycle.stop() {
                     Ok(states) => {
+                        drop(worker.take());
                         session = None;
                         if !emit_activity_states_with_states(&lifecycle, &states) {
                             return ExitCode::from(2);

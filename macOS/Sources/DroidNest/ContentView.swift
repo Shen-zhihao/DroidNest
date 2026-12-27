@@ -43,11 +43,13 @@ struct ContentView: View {
           artifact: artifact,
           isRuntimeRunning: model.isRuntimeRunning(for: artifact),
           onLaunch: {
-            model.launch(artifact)
-            if model.runtimeView(for: artifact.id) != nil {
-              openWindow(value: artifact.id)
-            } else {
-              dismissWindow(value: artifact.id)
+            Task {
+              await model.launch(artifact)
+              if model.runtimeView(for: artifact.id) != nil {
+                openWindow(value: artifact.id)
+              } else {
+                dismissWindow(value: artifact.id)
+              }
             }
           },
           onRemove: {
@@ -55,6 +57,13 @@ struct ContentView: View {
             dismissWindow(value: artifact.id)
           }
         )
+        .overlay {
+          if model.starting.contains(artifact.id) {
+            ProgressView("正在启动应用…")
+              .padding(20)
+              .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+          }
+        }
       } else if model.artifacts.isEmpty {
         ContentUnavailableView(
           "还没有 Android 应用",

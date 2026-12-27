@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
   case runtimeUnavailable
@@ -42,6 +43,10 @@ public enum RustRuntimeSessionError: LocalizedError, Equatable, Sendable {
         return "安装包的应用入口不在当前可加载的代码中。"
       case "application_startup_failed":
         return "应用初始化失败，暂时无法打开。"
+      case "engine_startup_failed":
+        return "应用未能启动，请检查本机运行组件。"
+      case "engine_input_failed":
+        return "应用已停止响应，请重新打开。"
       case "invalid_jni_call":
         return "应用传入的原生方法参数或字符串范围无效。"
       case "native_library_unsupported":
@@ -138,6 +143,7 @@ public enum RuntimeLayoutDimension: Codable, Equatable, Sendable {
 
 public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
   case empty
+  case frame(sequence: UInt32, width: Int, height: Int, png: Data)
   case text(String)
   case diagnostic(title: String, detail: String, firstUnsupportedOperation: String?)
   case button(String, targetID: UInt32? = nil)
@@ -155,6 +161,7 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case type
+    case sequence, png
     case text
     case targetID = "targetId"
     case title
@@ -182,6 +189,21 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     switch try container.decode(String.self, forKey: .type) {
     case "empty":
       self = .empty
+    case "frame":
+      let sequence = try container.decode(UInt32.self, forKey: .sequence)
+      let width = try container.decode(Int.self, forKey: .width)
+      let height = try container.decode(Int.self, forKey: .height)
+      let png = try container.decode(Data.self, forKey: .png)
+      guard sequence > 0, width == 400, height == 760, png.count <= 655_360,
+        let source = CGImageSourceCreateWithData(png as CFData, nil),
+        CGImageSourceGetType(source) as String? == "public.png",
+        CGImageSourceGetCount(source) == 1,
+        let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        metadata[kCGImagePropertyPixelWidth] as? Int == width,
+        metadata[kCGImagePropertyPixelHeight] as? Int == height,
+        CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+      else { throw RustRuntimeSessionError.invalidResponse }
+      self = .frame(sequence: sequence, width: width, height: height, png: png)
     case "text":
       self = .text(try container.decode(String.self, forKey: .text))
     case "diagnostic":
@@ -246,6 +268,12 @@ public indirect enum RuntimeViewNode: Codable, Equatable, Sendable {
     switch self {
     case .empty:
       try container.encode("empty", forKey: .type)
+    case .frame(let sequence, let width, let height, let png):
+      try container.encode("frame", forKey: .type)
+      try container.encode(sequence, forKey: .sequence)
+      try container.encode(width, forKey: .width)
+      try container.encode(height, forKey: .height)
+      try container.encode(png, forKey: .png)
     case .text(let text):
       try container.encode("text", forKey: .type)
       try container.encode(text, forKey: .text)
@@ -345,7 +373,8 @@ public struct RuntimeInputEvent: Codable, Equatable, Sendable {
   }
 }
 
-@MainActor
+// A session has one owner. The coordinator transfers a freshly started
+// channel to the main actor only after the initial handshake completes.
 public final class RustRuntimeSession {
   public typealias RuntimeResolver = @Sendable () -> URL?
 
@@ -371,6 +400,11 @@ public final class RustRuntimeSession {
   }
 
   public func start(apkURL: URL, storageRootURL: URL? = nil) throws -> RustRuntimeSessionInfo {
+    try startProcess(apkURL: apkURL, storageRootURL: storageRootURL)
+    return try completeStartup()
+  }
+
+  func startProcess(apkURL: URL, storageRootURL: URL?) throws {
     stop()
 
     guard let runtimeURL = resolveRuntime() else {
@@ -399,7 +433,10 @@ public final class RustRuntimeSession {
     self.process = process
     self.inputPipe = inputPipe
     self.outputPipe = outputPipe
+  }
 
+  func completeStartup() throws -> RustRuntimeSessionInfo {
+    guard let outputPipe else { throw RustRuntimeSessionError.runtimeFailed }
     do {
       let event = try readEvent(from: outputPipe.fileHandleForReading)
       guard event.event == "ready" else {
@@ -429,6 +466,9 @@ public final class RustRuntimeSession {
         let activityEvent = try readEvent(from: outputPipe.fileHandleForReading)
         if activityEvent.event == "view" {
           guard let view = activityEvent.view else {
+            throw RustRuntimeSessionError.invalidResponse
+          }
+          if case .frame(let sequence, _, _, _) = view, sequence != 1 {
             throw RustRuntimeSessionError.invalidResponse
           }
           activityView = view
@@ -493,6 +533,7 @@ public final class RustRuntimeSession {
     if process.isRunning {
       let shutdown = Data("{\"command\":\"shutdown\"}\n".utf8)
       try? inputPipe?.fileHandleForWriting.write(contentsOf: shutdown)
+      try? inputPipe?.fileHandleForWriting.close()
       process.waitUntilExit()
     }
     activityState = nil
@@ -523,7 +564,7 @@ public final class RustRuntimeSession {
       else {
         throw RustRuntimeSessionError.invalidResponse
       }
-      if targeted { stop() }
+      if targeted || error.code == "engine_input_failed" { stop() }
       throw RustRuntimeSessionError.rejected(code: error.code)
     }
     guard response.event == "ack",
@@ -537,6 +578,17 @@ public final class RustRuntimeSession {
     guard handled else {
       guard response.view == nil else { throw RustRuntimeSessionError.invalidResponse }
       return nil
+    }
+    if case .frame(let previous, _, _, _) = activityView {
+      guard let updated = response.view, case .frame(let next, _, _, _) = updated,
+        previous < UInt32.max, next == previous + 1,
+        input.targetID == nil, input.kind == "tap" || input.kind == "keyDown"
+      else {
+        stop()
+        throw RustRuntimeSessionError.invalidResponse
+      }
+      activityView = updated
+      return updated
     }
     guard targeted, let updated = response.view else {
       throw RustRuntimeSessionError.invalidResponse
@@ -566,9 +618,7 @@ public final class RustRuntimeSession {
   }
 
   deinit {
-    if let process, process.isRunning {
-      process.terminate()
-    }
+    try? inputPipe?.fileHandleForWriting.close()
   }
 
   private func readEvent(from handle: FileHandle) throws -> RuntimeSessionEventEnvelope {

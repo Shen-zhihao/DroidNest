@@ -19,6 +19,12 @@ pub struct LayoutParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BasicView {
+    Frame {
+        sequence: u32,
+        width: u32,
+        height: u32,
+        png: String,
+    },
     Empty,
     Text {
         text: String,

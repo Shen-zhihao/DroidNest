@@ -187,10 +187,38 @@ private struct RuntimeViewRenderer: View {
     self.usesDefaultPadding = usesDefaultPadding
   }
 
+  static func tap(at location: CGPoint, in size: CGSize, width: Int, height: Int)
+    -> RuntimeInputEvent?
+  {
+    guard location.x >= 0, location.y >= 0, location.x < size.width, location.y < size.height
+    else { return nil }
+    return RuntimeInputEvent(
+      kind: "tap", x: Int(location.x / size.width * CGFloat(width)),
+      y: Int(location.y / size.height * CGFloat(height)))
+  }
+
   var body: some View {
     switch node {
     case .empty:
       EmptyView()
+    case .frame(_, let width, let height, let png):
+      if let image = NSImage(data: png) {
+        Image(nsImage: image)
+          .resizable()
+          .aspectRatio(CGFloat(width) / CGFloat(height), contentMode: .fit)
+          .overlay {
+            GeometryReader { proxy in
+              Color.clear.contentShape(Rectangle())
+                .onTapGesture { location in
+                  if let input = Self.tap(
+                    at: location, in: proxy.size, width: width, height: height)
+                  {
+                    onInput(input)
+                  }
+                }
+            }
+          }
+      }
     case .text(let text):
       Text(text)
         .font(.title2)

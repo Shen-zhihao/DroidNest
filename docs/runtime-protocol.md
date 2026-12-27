@@ -348,3 +348,15 @@ calls and PNG length, then that many bytes of PNG data. The PNG limit is
 655,360 bytes. The parent rejects a sequence gap, corrupt header or short
 read. The frame clock advances during capture and input. The worker does not
 stream idle animations or run network operations in the background.
+
+The macOS development bundle can contain `Contents/Resources/AndroidEngine`
+and `Contents/Resources/Java`. The helper selects the worker only for the
+pinned copy, matching Application and launcher. Other inputs retain the
+existing interpreter. The host receives the usual `view` or `ack.view`
+with a new node type `frame`, fields `sequence`, `width`, `height` and
+`png` (base64). The current viewport is 400 × 760. The first frame is 1.
+An accepted `tap` with integer pixel coordinates or supported `keyDown`
+returns the next frame and echoes requestId. The host scales taps relative
+to the visible image. Key-up, shortcuts and unsupported keys are unhandled.
+The worker has separate deadlines for translation, startup and input.
+A worker failure is terminal. It cannot retry on the interpreter.

@@ -8,7 +8,10 @@ fi
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 exec python3 - "$project_root" "$1" <<'PY'
+import base64
 import json
+import struct
+import zlib
 import os
 import pathlib
 import signal
@@ -17,10 +20,49 @@ import sys
 import tempfile
 
 
+def valid_frame(frame):
+    encoded = frame.get("png")
+    if (not isinstance(encoded, str) or len(encoded) > 873816
+            or (frame.get("sequence"), frame.get("width"), frame.get("height")) != (1, 400, 760)):
+        return False
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    if len(data) > 655360 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    pos = 8
+    compressed = bytearray()
+    while pos + 12 <= len(data):
+        size, tag = struct.unpack_from(">I4s", data, pos)
+        end = pos + 8 + size
+        if end + 4 > len(data) or zlib.crc32(data[pos + 4:end]) != struct.unpack_from(">I", data, end)[0]:
+            return False
+        content = data[pos + 8:end]
+        if pos == 8 and (tag != b"IHDR" or content != struct.pack(">IIBBBBB", 400, 760, 8, 6, 0, 0, 0)):
+            return False
+        if tag == b"IDAT":
+            compressed.extend(content)
+        if tag == b"IEND":
+            if size or end + 4 != len(data):
+                return False
+            inflater = zlib.decompressobj()
+            expected = 760 * (400 * 4 + 1)
+            try:
+                pixels = inflater.decompress(compressed, expected + 1)
+            except zlib.error:
+                return False
+            return inflater.eof and not inflater.unused_data and len(pixels) == expected
+        pos = end + 4
+    return False
+
+
 def classify(node):
     if not isinstance(node, dict):
         return "missing", None
     kind = node.get("type")
+    if kind == "frame" and valid_frame(node):
+        return "rendered", None
     if kind == "diagnostic":
         return kind, node.get("firstUnsupportedOperation")
     if kind in ("scroll", "layout"):

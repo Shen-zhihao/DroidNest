@@ -1,0 +1,58 @@
+"""Opt-in check for a packaged offline engine and the original Airhand APK."""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+@unittest.skipUnless(os.environ.get("DROIDNEST_ENGINE_RUNTIME") and os.environ.get("DROIDNEST_AIRHAND_APK"),
+                     "requires an engine build and the original Airhand 1.0.3")
+class EngineAcceptance(unittest.TestCase):
+    def test_login_validation_and_keyboard(self):
+        inputs = [
+            {"kind": "tap", "x": 200, "y": 535},
+            {"kind": "tap", "x": 108, "y": 330},
+            {"kind": "keyDown", "key": "1"},
+            {"kind": "tap", "x": 344, "y": 40},
+            {"kind": "keyDown", "key": "escape"},
+        ]
+        commands = [{"command": "start_activity"}]
+        for i, event in enumerate(inputs):
+            event["modifiers"] = []
+            commands.append({"command": "input", "requestId": str(i), "input": event})
+        commands.append({"command": "shutdown"})
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                [os.environ["DROIDNEST_ENGINE_RUNTIME"], "session", os.environ["DROIDNEST_AIRHAND_APK"]],
+                env={"TMPDIR": temp}, input="".join(json.dumps(item) + "\n" for item in commands),
+                text=True, capture_output=True, timeout=120, check=True,
+            )
+            self.assertEqual(list(Path(temp).iterdir()), [])
+        lines = result.stdout.splitlines()
+        self.assertTrue(all(len(line) < 1048576 for line in lines))
+        events = [json.loads(line) for line in lines]
+        self.assertEqual([event["event"] for event in events],
+                         ["ready", "activity", "view", "activity", "activity"] +
+                         ["ack"] * len(inputs) + ["activity"] * 3 + ["stopped"])
+        self.assertEqual(events[2]["interpretedJniCalls"], 1)
+        pictures = []
+        for sequence, event in enumerate([events[2]] + events[5:5 + len(inputs)], 1):
+            view = event["view"]
+            self.assertEqual(view["type"], "frame")
+            self.assertEqual(view["sequence"], sequence)
+            self.assertEqual((view["width"], view["height"]), (400, 760))
+            png = base64.b64decode(view["png"], validate=True)
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertGreater(len(png), 5000)
+            if sequence > 1:
+                self.assertEqual(event["requestId"], str(sequence - 2))
+                self.assertEqual(event["ack"], {"kind": inputs[sequence - 2]["kind"], "handled": True})
+                self.assertNotEqual(png, pictures[-1])
+            pictures.append(png)
+
+
+if __name__ == "__main__":
+    unittest.main()

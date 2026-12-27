@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
   @Published var selectedArtifactID: ApkArtifact.ID?
   @Published var notice: String?
   @Published private(set) var isImporting = false
+  @Published private(set) var starting: Set<UUID> = []
   @Published private(set) var runtimeViews: [ApkArtifact.ID: RuntimeViewNode] = [:]
   @Published private(set) var runtimeActivityInfos: [ApkArtifact.ID: RuntimeActivityInfo] = [:]
 
@@ -80,7 +81,9 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func launch(_ artifact: ApkArtifact) {
+  func launch(_ artifact: ApkArtifact) async {
+    guard starting.insert(artifact.id).inserted else { return }
+    defer { starting.remove(artifact.id) }
     if isRuntimeRunning(for: artifact) {
       stopRuntime(for: artifact)
       notice = "已停止 \(artifact.displayName) 的运行时进程"
@@ -88,9 +91,11 @@ final class AppModel: ObservableObject {
     }
 
     do {
-      let sessionInfo = try sessionCoordinator.start(for: artifact)
+      notice = "正在启动 \(artifact.displayName)…"
+      let sessionInfo = try await sessionCoordinator.startInBackground(for: artifact)
       display(sessionInfo, for: artifact)
     } catch {
+      guard artifacts.contains(where: { $0.id == artifact.id }) else { return }
       runtimeViews[artifact.id] = .diagnostic(
         title: "Activity 暂不可运行",
         detail: error.localizedDescription,
@@ -113,7 +118,7 @@ final class AppModel: ObservableObject {
     notice =
       usesDiagnosticView
       ? "\(artifact.displayName) 的 Activity 已进入 resumed，当前显示兼容性提示。"
-      : "\(artifact.displayName) 的 Activity 已进入 resumed，基础 View 已显示。"
+      : "已打开 \(artifact.displayName)"
   }
 
   func isRuntimeRunning(for artifact: ApkArtifact) -> Bool {
@@ -143,10 +148,10 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func openArtifact(_ artifact: ApkArtifact) {
+  func openArtifact(_ artifact: ApkArtifact) async {
     selectedArtifactID = artifact.id
     if isRuntimeRunning(for: artifact) == false {
-      launch(artifact)
+      await launch(artifact)
     }
   }
 
@@ -177,11 +182,11 @@ final class AppModel: ObservableObject {
       let outcome = await Task.detached(priority: .userInitiated) {
         Self.importPackages(urls, using: importer, launchFirst: launchFirst)
       }.value
-      finishImport(outcome)
+      await finishImport(outcome)
     }
   }
 
-  private func finishImport(_ outcome: ImportOutcome) {
+  private func finishImport(_ outcome: ImportOutcome) async {
     importFailures.append(contentsOf: outcome.failures)
     defer {
       if pendingImports.isEmpty {
@@ -209,7 +214,14 @@ final class AppModel: ObservableObject {
       installed.id != candidate.id
     {
       do {
-        let info = try sessionCoordinator.start(for: candidate)
+        let original = artifacts
+        let info = try await sessionCoordinator.startInBackground(for: candidate)
+        guard artifacts == original else {
+          sessionCoordinator.stop(for: candidate.id)
+          discardCopies(incoming.map(\.sourcePath))
+          importFailures.append("应用列表已变化，请重新打开安装包。")
+          return
+        }
         if case .diagnostic = info.rootView {
           throw RustRuntimeSessionError.rejected(code: "view_missing")
         }
@@ -247,12 +259,12 @@ final class AppModel: ObservableObject {
       if let prepared {
         display(prepared, for: target)
       } else {
-        openArtifact(target)
+        await openArtifact(target)
         if !isRuntimeRunning(for: target), let notice {
           importFailures.append(notice)
         }
       }
-      showImportedActivity?(target.id)
+      if runtimeViews[target.id] != nil { showImportedActivity?(target.id) }
     }
   }
 

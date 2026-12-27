@@ -5,6 +5,7 @@ public final class RuntimeSessionCoordinator {
   private let locator: RuntimeExecutableLocator
   private let storageRootURL: URL
   private var sessions: [UUID: RustRuntimeSession] = [:]
+  private var pending: [UUID: UUID] = [:]
   private var infos: [UUID: RustRuntimeSessionInfo] = [:]
 
   public init(
@@ -36,12 +37,45 @@ public final class RuntimeSessionCoordinator {
     }
   }
 
+  nonisolated private static func prepare(
+    _ session: sending RustRuntimeSession
+  ) async throws -> sending (RustRuntimeSession, RustRuntimeSessionInfo) {
+    let info = try session.completeStartup()
+    return (session, info)
+  }
+
+  public func startInBackground(for artifact: ApkArtifact) async throws -> RustRuntimeSessionInfo {
+    stop(for: artifact.id)
+    let token = UUID()
+    pending[artifact.id] = token
+    defer {
+      if pending[artifact.id] == token { pending.removeValue(forKey: artifact.id) }
+    }
+    let storage = storageRootURL.appendingPathComponent(
+      Self.storageDirectoryName(for: artifact), isDirectory: true)
+    // Foundation delivers task exit on the run loop that launched it.
+    // Keep that ownership on MainActor, move the blocking handshake off it.
+    let channel = RustRuntimeSession(locator: locator)
+    try channel.startProcess(
+      apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage)
+    let (session, info) = try await Self.prepare(channel)
+    guard pending[artifact.id] == token, !Task.isCancelled else {
+      session.stop()
+      throw CancellationError()
+    }
+    sessions[artifact.id] = session
+    infos[artifact.id] = info
+    return info
+  }
+
   public func stop(for artifactID: ApkArtifact.ID) {
+    pending.removeValue(forKey: artifactID)
     sessions.removeValue(forKey: artifactID)?.stop()
     infos.removeValue(forKey: artifactID)
   }
 
   public func stopAll() {
+    pending.removeAll()
     for session in sessions.values {
       session.stop()
     }
