@@ -297,3 +297,17 @@ fn intermediate_application_classes_inherit_context_semantics() {
         launch_apk(&loaded).unwrap();
     }
 }
+
+#[test]
+fn activity_initializer_cannot_treat_static_native_declarations_as_no_ops() {
+    let mut loaded = launch(&[0xe]);
+    let native = method(&mut loaded, 19);
+    native.access_flags |= 0x100;
+    native.code = None;
+    method(&mut loaded, 18).code.as_mut().unwrap().instructions = vec![0x0071, 19, 0, 0xe];
+    method(&mut loaded, 12).code.as_mut().unwrap().instructions = vec![0x0063, 6, 0xe];
+    assert!(
+        matches!(launch_apk(&loaded), Err(InterpreterError::UnsupportedMethod { class_name, method_name, .. })
+        if class_name=="Ltest/Gate;" && method_name=="touch")
+    );
+}

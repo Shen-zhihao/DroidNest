@@ -330,7 +330,8 @@ fn run_activity(
             if matches!(
                 error,
                 InterpreterError::ExecutionLimit | InterpreterError::NativeLibrary { .. }
-            ) || (site.depth == 0 && !state.composing)
+            ) || site.in_initializer
+                || (site.depth == 0 && !state.composing)
             {
                 return Err(error);
             }
@@ -382,6 +383,7 @@ struct InstanceData {
 struct Site {
     index: u32,
     at_entry: bool,
+    in_initializer: bool,
     pc: usize,
     opcode: u8,
     depth: u8,
@@ -476,6 +478,7 @@ fn execute_method<'a>(
         state.site = Site {
             index: method.method_index,
             at_entry: false,
+            in_initializer: state.app.suspended_frames > 0,
             pc: program_counter,
             opcode,
             depth: call_depth + state.app.suspended_frames,
@@ -1919,9 +1922,15 @@ fn invoke_bridge(
             None
         };
     let target = receiver
-        .and_then(|name| find_method(dex, name, reference, false))
-        .or_else(|| find_method(dex, class_name, reference, is_static));
-    if let Some(method) = target {
+        .and_then(|name| lookup_method(dex, name, reference, false))
+        .or_else(|| lookup_method(dex, class_name, reference, is_static));
+    if state.app.application.is_some()
+        && let Some(method) = target
+        && (method.code.is_none() || method.access_flags & 0x500 != 0)
+    {
+        return Err(unsupported(reference, opcode));
+    }
+    if let Some(method) = target.filter(|m| m.code.is_some()) {
         return execute_method(dex, method, call_depth + 1, &arguments, resources, state);
     }
     if dynamic
@@ -1932,7 +1941,7 @@ fn invoke_bridge(
     {
         return Ok(Some(RegisterValue::Int(i32::from(left == right))));
     }
-    if state.composing || state.app.starting {
+    if state.composing || state.app.starting || state.app.suspended_frames > 0 {
         return Err(unsupported(reference, opcode));
     }
     Ok(match return_type {
