@@ -560,137 +560,57 @@ pub fn build_minimal_dex(class_name: &str, superclass_name: &str) -> Vec<u8> {
 }
 
 pub fn build_minimal_view_dex(class_name: &str, superclass_name: &str) -> Vec<u8> {
-    let strings = vec![
-        "V".to_string(),
-        class_name.to_string(),
-        superclass_name.to_string(),
-        "<init>".to_string(),
-        "onCreate".to_string(),
-        "Lcom/droidnest/runtime/ViewFactory;".to_string(),
-        "Landroid/app/Activity;".to_string(),
-        "Landroid/view/ViewGroup;".to_string(),
-        "Hello from DroidNest".to_string(),
-        "Tap me".to_string(),
-        "column".to_string(),
-        "text".to_string(),
-        "button".to_string(),
-        "addView".to_string(),
-        "setContentView".to_string(),
-    ];
-    let class_name_index = 1u32;
-    let superclass_name_index = 2u32;
-    let void_name_index = 0u32;
-    let mut dex = vec![0u8; 0x70];
-    let string_ids_off = dex.len();
-    dex.resize(dex.len() + strings.len() * 4, 0);
-    align_vec(&mut dex, 4);
-    let type_ids_off = dex.len();
-    for index in [
-        class_name_index,
-        superclass_name_index,
-        void_name_index,
-        5u32,
-        6u32,
-        7u32,
-    ] {
-        append_u32(&mut dex, index);
-    }
-    align_vec(&mut dex, 4);
-    let proto_ids_off = dex.len();
-    append_u32(&mut dex, void_name_index);
-    append_u32(&mut dex, 2);
-    append_u32(&mut dex, 0);
-    align_vec(&mut dex, 4);
-    let method_ids_off = dex.len();
-    for (class_index, name_index) in [
-        (0u16, 3u32),
-        (0u16, 4u32),
-        (3u16, 10u32),
-        (3u16, 11u32),
-        (3u16, 12u32),
-        (5u16, 13u32),
-        (4u16, 14u32),
-    ] {
-        append_u16(&mut dex, class_index);
-        append_u16(&mut dex, 0);
-        append_u32(&mut dex, name_index);
-    }
-    align_vec(&mut dex, 4);
-    let class_defs_off = dex.len();
-    dex.resize(dex.len() + 32, 0);
-    align_vec(&mut dex, 4);
-    let data_off = dex.len();
-
-    let mut string_offsets = Vec::with_capacity(strings.len());
-    for string in &strings {
-        string_offsets.push((dex.len() - data_off) as u32);
-        append_uleb128(&mut dex, string.encode_utf16().count() as u32);
-        dex.extend_from_slice(string.as_bytes());
-        dex.push(0);
-    }
-    align_vec(&mut dex, 4);
-    let direct_code_off = dex.len() as u32;
-    append_code_item(&mut dex, 1, 0, &[0x000e]);
-    align_vec(&mut dex, 4);
-    let virtual_code_off = dex.len() as u32;
-    append_code_item(
-        &mut dex,
-        3,
-        1,
+    use program::Method;
+    let external = |owner, name, params, result| Method {
+        owner,
+        name,
+        params,
+        result,
+        flags: 1,
+        registers: 0,
+        body: &[],
+    };
+    program::dex(
         &[
-            0x0108, 2, 0x0071, 2, 0, 0x000c, 0x011a, 8, 0x1071, 3, 1, 0x010c, 0x206e, 5, 0x0010,
-            0x000c, 0x011a, 9, 0x1071, 4, 1, 0x010c, 0x206e, 5, 0x0010, 0x000c, 0x206e, 6, 2,
-            0x000e,
+            class_name,
+            superclass_name,
+            "V",
+            "Lcom/droidnest/runtime/ViewFactory;",
+            "Landroid/view/ViewGroup;",
+            "Ljava/lang/String;",
+            "Landroid/view/View;",
         ],
-    );
-    align_vec(&mut dex, 4);
-    let class_data_off = dex.len() as u32;
-    append_uleb128(&mut dex, 0);
-    append_uleb128(&mut dex, 0);
-    append_uleb128(&mut dex, 1);
-    append_uleb128(&mut dex, 1);
-    append_uleb128(&mut dex, 0);
-    append_uleb128(&mut dex, 1);
-    append_uleb128(&mut dex, direct_code_off);
-    append_uleb128(&mut dex, 1);
-    append_uleb128(&mut dex, 1);
-    append_uleb128(&mut dex, virtual_code_off);
-
-    let file_size = dex.len() as u32;
-    let data_size = file_size - data_off as u32;
-    write_u32_at(&mut dex, 0x20, file_size);
-    write_u32_at(&mut dex, 0x24, 0x70);
-    write_u32_at(&mut dex, 0x28, 0x1234_5678);
-    write_u32_at(&mut dex, 0x38, strings.len() as u32);
-    write_u32_at(&mut dex, 0x3c, string_ids_off as u32);
-    write_u32_at(&mut dex, 0x40, 6);
-    write_u32_at(&mut dex, 0x44, type_ids_off as u32);
-    write_u32_at(&mut dex, 0x48, 1);
-    write_u32_at(&mut dex, 0x4c, proto_ids_off as u32);
-    write_u32_at(&mut dex, 0x50, 0);
-    write_u32_at(&mut dex, 0x54, 0);
-    write_u32_at(&mut dex, 0x58, 7);
-    write_u32_at(&mut dex, 0x5c, method_ids_off as u32);
-    write_u32_at(&mut dex, 0x60, 1);
-    write_u32_at(&mut dex, 0x64, class_defs_off as u32);
-    write_u32_at(&mut dex, 0x68, data_size);
-    write_u32_at(&mut dex, 0x6c, data_off as u32);
-    dex[0..8].copy_from_slice(b"dex\n035\0");
-
-    let mut string_id_cursor = string_ids_off;
-    for offset in string_offsets {
-        write_u32_at(&mut dex, string_id_cursor, data_off as u32 + offset);
-        string_id_cursor += 4;
-    }
-    write_u32_at(&mut dex, class_defs_off, 0);
-    write_u32_at(&mut dex, class_defs_off + 4, 1);
-    write_u32_at(&mut dex, class_defs_off + 8, 1);
-    write_u32_at(&mut dex, class_defs_off + 12, 0);
-    write_u32_at(&mut dex, class_defs_off + 16, NO_INDEX);
-    write_u32_at(&mut dex, class_defs_off + 20, 0);
-    write_u32_at(&mut dex, class_defs_off + 24, class_data_off);
-    write_u32_at(&mut dex, class_defs_off + 28, 0);
-    dex
+        &["Hello from DroidNest", "Tap me"],
+        &[
+            Method {
+                owner: 0,
+                name: "<init>",
+                params: &[],
+                result: 2,
+                flags: 1,
+                registers: 1,
+                body: &[0xe],
+            },
+            Method {
+                owner: 0,
+                name: "onCreate",
+                params: &[],
+                result: 2,
+                flags: 1,
+                registers: 3,
+                body: &[
+                    0x0108, 2, 0x0071, 2, 0, 0x000c, 0x011a, 7, 0x1071, 3, 1, 0x010c, 0x206e, 5,
+                    0x0010, 0x0000, 0x011a, 8, 0x1071, 4, 1, 0x010c, 0x206e, 5, 0x0010, 0x0000,
+                    0x206e, 6, 2, 0x000e,
+                ],
+            },
+            external(3, "column", &[], 4),
+            external(3, "text", &[5], 6),
+            external(3, "button", &[5], 6),
+            external(4, "addView", &[6], 2),
+            external(1, "setContentView", &[6], 2),
+        ],
+    )
 }
 
 fn append_return_void_code(output: &mut Vec<u8>) {
@@ -761,3 +681,5 @@ pub fn write_zip(path: &Path, entries: &[(&str, &[u8])], compressed: bool) {
     }
     writer.finish().expect("finish zip fixture");
 }
+
+pub mod program;

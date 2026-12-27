@@ -196,6 +196,26 @@ impl DexFile {
             .find(|class| class.descriptor == descriptor)
     }
 
+    pub(crate) fn is_subtype(&self, source: &str, target: &str) -> bool {
+        let mut work = vec![source];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(name) = work.pop() {
+            if name == target || target == "Ljava/lang/Object;" {
+                return true;
+            }
+            if seen.len() >= 64 || !seen.insert(name) {
+                continue;
+            }
+            if let Some(class) = self.find_class(name) {
+                if let Some(parent) = class.superclass.as_deref() {
+                    work.push(parent);
+                }
+                work.extend(class.interfaces.iter().map(String::as_str));
+            }
+        }
+        false
+    }
+
     pub fn method_reference(&self, method_index: u32) -> Option<&DexMethodReference> {
         self.method_references
             .get(usize::try_from(method_index).ok()?)
@@ -238,6 +258,7 @@ pub struct DexFieldReference {
 pub struct DexClass {
     pub descriptor: String,
     pub superclass: Option<String>,
+    pub interfaces: Vec<String>,
     pub access_flags: u32,
     pub methods: Vec<DexMethod>,
 }
@@ -330,6 +351,27 @@ fn read_type_descriptors(
     Ok(descriptors)
 }
 
+fn read_type_list(data: &[u8], offset: u32, types: &[String]) -> Result<Vec<String>, DexError> {
+    if offset == 0 {
+        return Ok(Vec::new());
+    }
+    if !offset.is_multiple_of(4) {
+        return Err(DexError::InvalidHeader("unaligned type list".into()));
+    }
+    let count = u32_at(data, usize_from_u32(offset)?)?;
+    let first = offset.checked_add(4).ok_or(DexError::InvalidClassData)?;
+    let range = checked_range(data, first, count, 2, "type list")?;
+    range
+        .step_by(2)
+        .map(|pos| {
+            types
+                .get(usize::from(u16_at(data, pos)?))
+                .cloned()
+                .ok_or_else(|| DexError::InvalidIndex("type list".into()))
+        })
+        .collect()
+}
+
 fn read_proto_ids(
     data: &[u8],
     range: &std::ops::Range<usize>,
@@ -345,29 +387,7 @@ fn read_proto_ids(
         {
             return Err(DexError::InvalidIndex("prototype".to_string()));
         }
-        let parameters_off = u32_at(data, offset + 8)?;
-        let parameter_types = if parameters_off == 0 {
-            Vec::new()
-        } else {
-            let parameter_count = u32_at(data, usize_from_u32(parameters_off)?)?;
-            let parameters_range = checked_range(
-                data,
-                parameters_off
-                    .checked_add(4)
-                    .ok_or(DexError::InvalidIndex("prototype parameters".to_string()))?,
-                parameter_count,
-                2,
-                "prototype parameters",
-            )?;
-            let mut parameter_types = Vec::with_capacity(usize_from_u32(parameter_count)?);
-            for offset in (parameters_range.start..parameters_range.end).step_by(2) {
-                let type_index = usize::from(u16_at(data, offset)?);
-                parameter_types.push(type_descriptors.get(type_index).cloned().ok_or_else(
-                    || DexError::InvalidIndex("prototype parameter type".to_string()),
-                )?);
-            }
-            parameter_types
-        };
+        let parameter_types = read_type_list(data, u32_at(data, offset + 8)?, type_descriptors)?;
         prototypes.push(ProtoId {
             return_type_idx: return_type_index,
             parameter_types,
@@ -470,6 +490,7 @@ fn read_classes(
         classes.push(DexClass {
             descriptor,
             superclass,
+            interfaces: read_type_list(data, u32_at(data, offset + 12)?, type_descriptors)?,
             access_flags,
             methods,
         });
@@ -543,7 +564,7 @@ fn read_class_methods(
 
 fn read_code_item(data: &[u8], offset: u32) -> Result<DexCode, DexError> {
     let offset = usize_from_u32(offset)?;
-    if offset % 4 != 0 {
+    if !offset.is_multiple_of(4) {
         return Err(DexError::InvalidCodeItem);
     }
     let header_end = offset.checked_add(16).ok_or(DexError::InvalidCodeItem)?;

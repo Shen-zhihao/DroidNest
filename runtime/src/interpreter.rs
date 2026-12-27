@@ -1,10 +1,9 @@
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+mod composition;
+mod numeric;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::rc::Rc;
 
-use crate::compose::ComposeBridge;
-use crate::dex::{DexCode, DexFile};
+use crate::dex::{DexCode, DexFile, DexMethod, DexMethodReference};
 use crate::layout::inflate_layout;
 use crate::resources::RuntimeResources;
 use crate::view::BasicView;
@@ -45,14 +44,6 @@ const OP_IGET_END: u8 = 0x58;
 const OP_IPUT_END: u8 = 0x5f;
 const OP_SPUT_START: u8 = 0x67;
 const OP_SPUT_END: u8 = 0x6d;
-const OP_UNARY_START: u8 = 0x7b;
-const OP_UNARY_END: u8 = 0x8f;
-const OP_BINARY_23X_START: u8 = 0x90;
-const OP_BINARY_23X_END: u8 = 0xaf;
-const OP_BINARY_12X_START: u8 = 0xb0;
-const OP_BINARY_12X_END: u8 = 0xcf;
-const OP_BINARY_LIT_START: u8 = 0xd0;
-const OP_BINARY_LIT_END: u8 = 0xe2;
 const OP_GOTO: u8 = 0x28;
 const OP_GOTO_16: u8 = 0x29;
 const OP_GOTO_32: u8 = 0x2a;
@@ -71,12 +62,7 @@ const OP_IF_GE: u8 = 0x35;
 const OP_IF_GT: u8 = 0x36;
 const OP_IF_LE: u8 = 0x37;
 const OP_SGET: u8 = 0x60;
-const OP_SGET_WIDE: u8 = 0x61;
 const OP_SGET_OBJECT: u8 = 0x62;
-const OP_SGET_BOOLEAN: u8 = 0x63;
-const OP_SGET_BYTE: u8 = 0x64;
-const OP_SGET_CHAR: u8 = 0x65;
-const OP_SGET_SHORT: u8 = 0x66;
 const OP_INVOKE_DIRECT: u8 = 0x70;
 const OP_INVOKE_SUPER: u8 = 0x6f;
 const OP_INVOKE_VIRTUAL: u8 = 0x6e;
@@ -96,11 +82,7 @@ pub struct ExecutionContext {
     method: String,
     program_counter: usize,
     opcode: u8,
-    register_count: usize,
-}
-
-thread_local! {
-    static EXECUTION_CONTEXT: RefCell<Option<ExecutionContext>> = const { RefCell::new(None) };
+    depth: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +94,8 @@ pub enum InterpreterError {
         context: Option<ExecutionContext>,
     },
     InvalidInstruction,
+    InvalidOperand,
+    DivisionByZero,
     InvalidConstant,
     InvalidMethodReference,
     ExecutionLimit,
@@ -124,6 +108,7 @@ pub enum InterpreterError {
         method_name: String,
         opcode: u8,
     },
+    ApplicationUnavailable(String),
     InvalidViewArgument,
     ViewMissing,
 }
@@ -134,11 +119,14 @@ impl InterpreterError {
             Self::InvalidRegister => "invalid_register",
             Self::InvalidRegisterAt { .. } => "invalid_register",
             Self::InvalidInstruction => "invalid_instruction",
+            Self::InvalidOperand => "invalid_operand",
+            Self::DivisionByZero => "division_by_zero",
             Self::InvalidConstant => "invalid_constant",
             Self::InvalidMethodReference => "invalid_method_reference",
             Self::ExecutionLimit => "execution_limit",
             Self::UnsupportedOpcode { .. } => "unsupported_opcode",
             Self::UnsupportedMethod { .. } => "unsupported_method",
+            Self::ApplicationUnavailable(_) => "application_unavailable",
             Self::InvalidViewArgument => "invalid_view_argument",
             Self::ViewMissing => "view_missing",
         }
@@ -164,7 +152,9 @@ impl fmt::Display for InterpreterError {
                 formatter,
                 "DEX instruction refers to register v{index}, but the method has {size} registers"
             ),
-            Self::InvalidInstruction => write!(formatter, "DEX instruction is truncated"),
+            Self::InvalidInstruction => write!(formatter, "invalid or truncated DEX instruction"),
+            Self::InvalidOperand => write!(formatter, "DEX operand has an unexpected type"),
+            Self::DivisionByZero => write!(formatter, "integer division by zero"),
             Self::InvalidConstant => write!(formatter, "DEX constant is invalid"),
             Self::InvalidMethodReference => write!(formatter, "DEX method reference is invalid"),
             Self::ExecutionLimit => {
@@ -185,6 +175,9 @@ impl fmt::Display for InterpreterError {
                 formatter,
                 "method {class_name}->{method_name} from opcode 0x{opcode:02x} is not supported by the minimal runtime"
             ),
+            Self::ApplicationUnavailable(field) => {
+                write!(formatter, "Application.onCreate 尚未初始化 {field}")
+            }
             Self::InvalidViewArgument => write!(formatter, "view bridge arguments are invalid"),
             Self::ViewMissing => write!(formatter, "Activity did not produce a root View"),
         }
@@ -203,17 +196,26 @@ pub struct ActivityExecution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RegisterValue {
     Int(i32),
+    Wide(i64),
+    WideHigh,
+    Composer,
+    DecorView,
+    BoxedInt(i32),
+    BoxedBoolean(bool),
+    EmptySlot,
+    Policy(crate::compose::Container, u32),
+    Spacing(u32),
+    Modifier(crate::LayoutParams),
+    SetModifier,
+    Constructor,
+    SetPolicy,
+    Property,
     String(String),
     View(BasicView),
     Class(String),
-    Instance {
-        class_name: String,
-        fields: Rc<RefCell<BTreeMap<String, RegisterValue>>>,
-    },
-    List(Vec<RegisterValue>),
-    Intent {
-        target_class: Option<String>,
-    },
+    Instance { class_name: String, id: usize },
+
+    Intent { target_class: Option<String> },
     Object,
 }
 
@@ -253,75 +255,182 @@ pub fn interpret_activity_on_create_with_resources(
             next_activity_class: None,
         });
     };
-    let mut call_trace = Vec::new();
-    execute_method(
-        dex,
-        code,
-        activity_class_name,
-        0,
-        &[],
-        resources,
-        &mut call_trace,
-        false,
-        true,
-    )
+    let mut state = Execution::default();
+    let mut parameters = vec![RegisterValue::Int(0); usize::from(code.ins_size)];
+    if !parameters.is_empty() {
+        parameters[0] = state.allocate(&class_descriptor);
+        state.activity = Some(parameters[0].clone());
+    }
+    let result = execute_method(dex, method, 0, &parameters, resources, &mut state);
+    let root_view = match result {
+        Err(error) => {
+            let site = state.site;
+            let reference = dex
+                .method_reference(site.index)
+                .ok_or(InterpreterError::InvalidMethodReference)?;
+            let method = format!("{}->{}", reference.declaring_class, reference.name);
+            let error = match error {
+                InterpreterError::InvalidRegisterAt { index, size, .. } => {
+                    InterpreterError::InvalidRegisterAt {
+                        index,
+                        size,
+                        context: Some(ExecutionContext {
+                            method: method.clone(),
+                            program_counter: site.pc,
+                            opcode: site.opcode,
+                            depth: site.depth,
+                        }),
+                    }
+                }
+                error => error,
+            };
+            if matches!(error, InterpreterError::ExecutionLimit)
+                || (site.depth == 0 && !state.composing)
+            {
+                return Err(error);
+            }
+            let operation = match &error {
+                InterpreterError::UnsupportedMethod {
+                    class_name,
+                    method_name,
+                    ..
+                } => format!("{class_name}->{method_name}"),
+                InterpreterError::ApplicationUnavailable(field) => field.clone(),
+                _ => method.clone(),
+            };
+            state.next_activity_class = None;
+            BasicView::diagnostic_with_operation(
+                "Activity 兼容性提示",
+                format!(
+                    "{method} at pc {} (0x{:02x}, depth {}): {error}",
+                    site.pc, site.opcode, site.depth
+                ),
+                Some(operation),
+            )
+        }
+        Ok(_) => state.root_view.unwrap_or_else(|| {
+            BasicView::diagnostic(
+                "Activity 已启动",
+                format!("{activity_class_name} 没有生成可显示的界面。"),
+            )
+        }),
+    };
+    Ok(ActivityExecution {
+        root_view,
+        executed_instructions: state.spent,
+        next_activity_class: state.next_activity_class,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
+// An allocation is owned by one onCreate call. Registers and captured fields copy
+// handles, so cyclic objects do not recursively compare, clone or outlive the call.
+#[derive(Default)]
+struct InstanceData {
+    fields: BTreeMap<u32, RegisterValue>,
+    items: Vec<RegisterValue>,
+    callback: Option<(RegisterValue, String)>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Site {
+    index: u32,
+    pc: usize,
+    opcode: u8,
+    depth: u8,
+}
+
+#[derive(Default)]
+struct Execution {
+    spent: u32,
+    array_slots: usize,
+    site: Site,
+    objects: Vec<InstanceData>,
+    root_view: Option<BasicView>,
+    next_activity_class: Option<String>,
+    composing: bool,
+    attached: Option<usize>,
+    activity: Option<RegisterValue>,
+    tree: crate::compose::Composition,
+    restart: Option<composition::RestartBinding>,
+    groups: Vec<bool>,
+    pending_slot: Option<u32>,
+    initialized: BTreeSet<String>,
+    statics: BTreeMap<u32, RegisterValue>,
+}
+impl Execution {
+    fn allocate(&mut self, descriptor: &str) -> RegisterValue {
+        let id = self.objects.len();
+        self.objects.push(InstanceData::default());
+        RegisterValue::Instance {
+            class_name: descriptor.into(),
+            id,
+        }
+    }
+}
+
+const MAX_DEPTH: u8 = 8;
+
 fn execute_method(
     dex: &DexFile,
-    code: &DexCode,
-    activity_class_name: &str,
+    method: &DexMethod,
     call_depth: u8,
     parameter_values: &[RegisterValue],
     resources: Option<&RuntimeResources>,
-    call_trace: &mut Vec<String>,
-    compose_content_active: bool,
-    root_candidate: bool,
-) -> Result<ActivityExecution, InterpreterError> {
-    let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
-    let parameter_start = usize::from(code.registers_size.saturating_sub(code.ins_size));
-    if parameter_values.is_empty() {
-        if parameter_start < registers.len() {
-            registers[parameter_start] = RegisterValue::Object;
-        }
-    } else {
-        for (offset, value) in parameter_values.iter().enumerate() {
-            set_register(&mut registers, parameter_start + offset, value.clone())?;
-        }
+    state: &mut Execution,
+) -> Result<Option<RegisterValue>, InterpreterError> {
+    if call_depth > MAX_DEPTH {
+        return Err(InterpreterError::ExecutionLimit);
     }
+    let code = method
+        .code
+        .as_ref()
+        .ok_or(InterpreterError::InvalidMethodReference)?;
+    if code.ins_size > code.registers_size || parameter_values.len() != usize::from(code.ins_size) {
+        return Err(InterpreterError::InvalidRegister);
+    }
+    let mut registers = vec![RegisterValue::Object; usize::from(code.registers_size)];
+    registers[usize::from(code.registers_size - code.ins_size)..]
+        .clone_from_slice(parameter_values);
+    let declared_result = result_opcode(
+        &dex.method_reference(method.method_index)
+            .ok_or(InterpreterError::InvalidMethodReference)?
+            .return_type,
+    );
     let mut pending_result = None;
-    let mut root_view = None;
-    let mut next_activity_class = None;
+    let mut expected_move = None;
     let mut program_counter = 0usize;
-    let mut executed_instructions = 0u32;
-
     while program_counter < code.instructions.len() {
         let instruction = code.instructions[program_counter];
-        let opcode = (instruction & 0xff) as u8;
-        EXECUTION_CONTEXT.with(|context| {
-            *context.borrow_mut() = Some(ExecutionContext {
-                method: activity_class_name.to_string(),
-                program_counter,
-                opcode,
-                register_count: usize::from(code.registers_size),
-            });
-        });
-        executed_instructions = executed_instructions.saturating_add(1);
-        if executed_instructions > MAX_EXECUTION_INSTRUCTIONS {
+        let opcode = instruction as u8;
+        state.site = Site {
+            index: method.method_index,
+            pc: program_counter,
+            opcode,
+            depth: call_depth,
+        };
+        if state.spent >= MAX_EXECUTION_INSTRUCTIONS {
             return Err(InterpreterError::ExecutionLimit);
+        }
+        state.spent += 1;
+        if !matches!(opcode, OP_MOVE_RESULT..=OP_MOVE_RESULT_OBJECT) {
+            pending_result = None;
         }
         match opcode {
             OP_NOP => {
                 program_counter += 1;
             }
-            OP_MOVE | OP_MOVE_OBJECT => {
+            OP_MOVE | 0x04 | OP_MOVE_OBJECT => {
                 let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
                 let source = usize::from((instruction >> 12) as u8);
-                copy_register(&mut registers, destination, source)?;
+                copy_register(
+                    &mut registers,
+                    destination,
+                    source,
+                    (0x04..=0x06).contains(&opcode),
+                )?;
                 program_counter += 1;
             }
-            OP_MOVE_FROM16 | OP_MOVE_OBJECT_FROM16 => {
+            OP_MOVE_FROM16 | 0x05 | OP_MOVE_OBJECT_FROM16 => {
                 let destination = usize::from((instruction >> 8) as u8);
                 let source = usize::from(
                     *code
@@ -329,10 +438,15 @@ fn execute_method(
                         .get(program_counter + 1)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                copy_register(&mut registers, destination, source)?;
+                copy_register(
+                    &mut registers,
+                    destination,
+                    source,
+                    (0x04..=0x06).contains(&opcode),
+                )?;
                 program_counter += 2;
             }
-            OP_MOVE_16 | OP_MOVE_OBJECT_16 => {
+            OP_MOVE_16 | 0x06 | OP_MOVE_OBJECT_16 => {
                 let destination = usize::from(
                     *code
                         .instructions
@@ -345,29 +459,73 @@ fn execute_method(
                         .get(program_counter + 2)
                         .ok_or(InterpreterError::InvalidInstruction)?,
                 );
-                copy_register(&mut registers, destination, source)?;
+                copy_register(
+                    &mut registers,
+                    destination,
+                    source,
+                    (0x04..=0x06).contains(&opcode),
+                )?;
                 program_counter += 3;
             }
-            OP_RETURN_VOID => {
-                return Ok(ActivityExecution {
-                    root_view: root_view.unwrap_or_else(|| {
-                        if root_candidate {
-                            diagnostic_view(activity_class_name, call_trace)
-                        } else {
-                            BasicView::Empty
-                        }
-                    }),
-                    executed_instructions,
-                    next_activity_class,
-                });
+            OP_RETURN_VOID if declared_result.is_none() => return Ok(None),
+            OP_RETURN_VOID => return Err(InterpreterError::InvalidOperand),
+            OP_RETURN | OP_RETURN_OBJECT | OP_RETURN_WIDE => {
+                if declared_result != Some(opcode - (OP_RETURN - OP_MOVE_RESULT)) {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                let source = usize::from(instruction >> 8);
+                let value = get_register(&registers, source)?;
+                if opcode == OP_RETURN_WIDE {
+                    check_pair(&registers, source)?;
+                }
+                return Ok(Some(value));
             }
             OP_MOVE_RESULT | OP_MOVE_RESULT_OBJECT | OP_MOVE_RESULT_WIDE => {
-                let destination = usize::from((instruction >> 8) as u8);
+                let destination = usize::from(instruction >> 8);
+                if expected_move.take() != Some(opcode) {
+                    return Err(InterpreterError::InvalidOperand);
+                }
                 let value = pending_result
                     .take()
                     .ok_or(InterpreterError::InvalidInstruction)?;
-                set_register(&mut registers, destination, value)?;
+                if opcode == OP_MOVE_RESULT_WIDE {
+                    let RegisterValue::Wide(value) = value else {
+                        return Err(InterpreterError::InvalidOperand);
+                    };
+                    set_wide(&mut registers, destination, value)?;
+                } else {
+                    if matches!(value, RegisterValue::Wide(_) | RegisterValue::WideHigh) {
+                        return Err(InterpreterError::InvalidOperand);
+                    }
+                    set_register(&mut registers, destination, value)?;
+                }
                 program_counter += 1;
+            }
+            0x16..=0x19 => {
+                let destination = usize::from(instruction >> 8);
+                let words = match opcode {
+                    0x17 => 2,
+                    0x18 => 4,
+                    _ => 1,
+                };
+                let mut value = 0i64;
+                for &word in code
+                    .instructions
+                    .get(program_counter + 1..=program_counter + words)
+                    .ok_or(InterpreterError::InvalidInstruction)?
+                    .iter()
+                    .rev()
+                {
+                    value = (value << 16) | i64::from(word);
+                }
+                let wide = match opcode {
+                    0x16 => i64::from(value as i16),
+                    0x17 => i64::from(value as i32),
+                    0x19 => value << 48,
+                    _ => value,
+                };
+                set_wide(&mut registers, destination, wide)?;
+                program_counter += 1 + words;
             }
             OP_MOVE_EXCEPTION => {
                 let destination = usize::from((instruction >> 8) as u8);
@@ -499,30 +657,35 @@ fn execute_method(
                     .ok_or(InterpreterError::InvalidConstant)?;
                 let value = if type_descriptor == "Landroid/content/Intent;" {
                     RegisterValue::Intent { target_class: None }
-                } else if type_descriptor == "Ljava/util/ArrayList;" {
-                    RegisterValue::List(Vec::new())
-                } else if type_descriptor.ends_with("ComposeView;") {
-                    RegisterValue::View(ComposeBridge::diagnostic())
-                } else if type_descriptor.contains("LinearLayout")
-                    || type_descriptor.contains("FrameLayout")
-                {
+                } else if matches!(
+                    type_descriptor,
+                    "Landroid/widget/LinearLayout;" | "Landroid/widget/FrameLayout;"
+                ) {
                     RegisterValue::View(BasicView::column())
-                } else if type_descriptor.contains("TextView") || type_descriptor.contains("Button")
-                {
-                    RegisterValue::View(BasicView::Text {
+                } else if matches!(
+                    type_descriptor,
+                    "Landroid/widget/TextView;" | "Landroidx/appcompat/widget/AppCompatTextView;"
+                ) {
+                    RegisterValue::View(BasicView::text(""))
+                } else if matches!(
+                    type_descriptor,
+                    "Landroid/widget/Button;"
+                        | "Lcom/google/android/material/button/MaterialButton;"
+                ) {
+                    RegisterValue::View(BasicView::Button {
                         text: String::new(),
                     })
-                } else if type_descriptor.contains("ImageView") {
+                } else if type_descriptor == "Landroid/widget/ImageView;" {
                     RegisterValue::View(BasicView::Image {
-                        system_name: "photo".to_string(),
+                        system_name: "photo".into(),
                     })
-                } else if type_descriptor.contains("ScrollView") {
+                } else if type_descriptor == "Landroid/widget/ScrollView;" {
                     RegisterValue::View(BasicView::Scroll {
                         child: Box::new(BasicView::column()),
                         padding: 0,
                     })
                 } else {
-                    new_instance(type_descriptor.to_string())
+                    state.allocate(type_descriptor)
                 };
                 set_register(&mut registers, destination, value)?;
                 program_counter += 2;
@@ -541,14 +704,71 @@ fn execute_method(
                 let _ = get_register(&registers, register)?;
                 program_counter += 2;
             }
-            OP_INSTANCE_OF => {
-                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
-                set_register(&mut registers, destination, RegisterValue::Int(0))?;
+            OP_INSTANCE_OF | 0x23 => {
+                let a = usize::from((instruction >> 8) & 15);
+                let b = usize::from(instruction >> 12);
+                let source = get_register(&registers, b)?;
+                let ty = dex
+                    .type_descriptor_at(u32::from(
+                        *code
+                            .instructions
+                            .get(program_counter + 1)
+                            .ok_or(InterpreterError::InvalidInstruction)?,
+                    ))
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                let value = if opcode == OP_INSTANCE_OF {
+                    let matches = match source {
+                        RegisterValue::Instance { class_name, .. } => {
+                            dex.is_subtype(&class_name, ty)
+                        }
+                        RegisterValue::String(_) => matches!(
+                            ty,
+                            "Ljava/lang/String;"
+                                | "Ljava/lang/CharSequence;"
+                                | "Ljava/lang/Object;"
+                        ),
+                        _ => false,
+                    };
+                    RegisterValue::Int(i32::from(matches))
+                } else {
+                    let RegisterValue::Int(size) = source else {
+                        return Err(InterpreterError::InvalidOperand);
+                    };
+                    let size =
+                        usize::try_from(size).map_err(|_| InterpreterError::InvalidOperand)?;
+                    let element = ty
+                        .strip_prefix('[')
+                        .ok_or(InterpreterError::InvalidOperand)?;
+                    if size > 65536 - state.array_slots {
+                        return Err(InterpreterError::ExecutionLimit);
+                    }
+                    state.array_slots += size;
+                    let array = state.allocate(ty);
+                    state
+                        .objects
+                        .last_mut()
+                        .unwrap()
+                        .items
+                        .resize(size, default_field_value(element));
+                    array
+                };
+                set_register(&mut registers, a, value)?;
                 program_counter += 2;
             }
             OP_ARRAY_LENGTH => {
-                let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
-                set_register(&mut registers, destination, RegisterValue::Int(0))?;
+                let RegisterValue::Instance { id, class_name } =
+                    get_register(&registers, usize::from(instruction >> 12))?
+                else {
+                    return Err(InterpreterError::InvalidOperand);
+                };
+                if !class_name.starts_with('[') {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                set_register(
+                    &mut registers,
+                    usize::from((instruction >> 8) & 15),
+                    RegisterValue::Int(state.objects[id].items.len() as i32),
+                )?;
                 program_counter += 1;
             }
             OP_MONITOR_ENTER | OP_MONITOR_EXIT => {
@@ -564,69 +784,131 @@ fn execute_method(
                 let field = dex
                     .field_reference(field_index)
                     .ok_or(InterpreterError::InvalidMethodReference)?;
-                let field_key = format!(
-                    "{}->{}:{}",
-                    field.declaring_class, field.name, field.field_type
-                );
-                if (OP_IGET_START..=OP_IGET_END).contains(&opcode) {
-                    let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
-                    let object_register = usize::from((instruction >> 12) as u8);
-                    let receiver = get_register(&registers, object_register)?;
+                let a = usize::from((instruction >> 8) & 15);
+                let b = usize::from(instruction >> 12);
+                let receiver = get_register(&registers, b)?;
+                if opcode <= OP_IGET_END {
                     let value = match receiver {
-                        RegisterValue::Instance { fields, .. } => fields
-                            .borrow()
-                            .get(&field_key)
+                        RegisterValue::Instance { id, .. } => state.objects[id]
+                            .fields
+                            .get(&field_index)
                             .cloned()
                             .unwrap_or_else(|| default_field_value(&field.field_type)),
+                        _ if state.composing => return Err(InterpreterError::InvalidOperand),
                         _ => default_field_value(&field.field_type),
                     };
-                    set_register(&mut registers, destination, value)?;
-                } else {
-                    let source_register = usize::from(((instruction >> 8) & 0x0f) as u8);
-                    let object_register = usize::from((instruction >> 12) as u8);
-                    let value = get_register(&registers, source_register)?;
-                    let receiver = get_register(&registers, object_register)?;
-                    if let RegisterValue::Instance { fields, .. } = receiver {
-                        fields.borrow_mut().insert(field_key, value);
-                    }
-                }
-                program_counter += 2;
-            }
-            OP_AGET_START..=OP_APUT_END | OP_SPUT_START..=OP_SPUT_END => {
-                if (OP_AGET_START..=OP_AGET_END).contains(&opcode) {
-                    let destination = usize::from(((instruction >> 8) & 0x0f) as u8);
-                    let value = if opcode == 0x46 {
-                        RegisterValue::Object
+                    if let RegisterValue::Wide(n) = value {
+                        set_wide(&mut registers, a, n)?;
                     } else {
-                        RegisterValue::Int(0)
-                    };
-                    set_register(&mut registers, destination, value)?;
+                        set_register(&mut registers, a, value)?;
+                    }
+                } else if let RegisterValue::Instance { id, .. } = receiver {
+                    state.objects[id]
+                        .fields
+                        .insert(field_index, get_register(&registers, a)?);
+                } else if state.composing {
+                    return Err(InterpreterError::InvalidOperand);
                 }
                 program_counter += 2;
             }
-            OP_UNARY_START..=OP_UNARY_END | OP_BINARY_12X_START..=OP_BINARY_12X_END => {
-                let destination = usize::from(((instruction >> 8) >> 4) as u8);
-                set_register(&mut registers, destination, RegisterValue::Int(0))?;
-                program_counter += 1;
-            }
-            OP_BINARY_23X_START..=OP_BINARY_23X_END | OP_BINARY_LIT_START..=OP_BINARY_LIT_END => {
-                let destination = usize::from((instruction >> 8) as u8);
-                set_register(&mut registers, destination, RegisterValue::Int(0))?;
-                program_counter += 2;
-            }
-            OP_SGET | OP_SGET_WIDE | OP_SGET_OBJECT | OP_SGET_BOOLEAN | OP_SGET_BYTE
-            | OP_SGET_CHAR | OP_SGET_SHORT => {
-                let destination = usize::from((instruction >> 8) as u8);
-                let _field_index = code
+            OP_AGET_START..=OP_APUT_END => {
+                let a = usize::from(instruction >> 8);
+                let bc = *code
                     .instructions
                     .get(program_counter + 1)
                     .ok_or(InterpreterError::InvalidInstruction)?;
-                let value = if opcode == OP_SGET_OBJECT {
-                    RegisterValue::Object
-                } else {
-                    RegisterValue::Int(0)
+                let RegisterValue::Instance { id, class_name } =
+                    get_register(&registers, usize::from(bc & 255))?
+                else {
+                    return Err(InterpreterError::InvalidOperand);
                 };
-                set_register(&mut registers, destination, value)?;
+                if !class_name.starts_with('[') {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                let RegisterValue::Int(index) = get_register(&registers, usize::from(bc >> 8))?
+                else {
+                    return Err(InterpreterError::InvalidOperand);
+                };
+                let item = state.objects[id]
+                    .items
+                    .get_mut(index as usize)
+                    .ok_or(InterpreterError::InvalidOperand)?;
+                if opcode <= OP_AGET_END {
+                    if let RegisterValue::Wide(n) = item {
+                        set_wide(&mut registers, a, *n)?;
+                    } else {
+                        set_register(&mut registers, a, item.clone())?;
+                    }
+                } else {
+                    *item = get_register(&registers, a)?;
+                }
+                program_counter += 2;
+            }
+            0x90..=0x9a | 0xb0..=0xba | 0xd0..=0xe2 => {
+                program_counter +=
+                    numeric::integer_op(&mut registers, &code.instructions[program_counter..])?;
+            }
+            OP_SGET..=OP_SPUT_END => {
+                let reg = usize::from(instruction >> 8);
+                let idx = u32::from(
+                    *code
+                        .instructions
+                        .get(program_counter + 1)
+                        .ok_or(InterpreterError::InvalidInstruction)?,
+                );
+                let field = dex
+                    .field_reference(idx)
+                    .ok_or(InterpreterError::InvalidConstant)?;
+                let owner = field.declaring_class.as_str();
+                if opcode >= OP_SPUT_START {
+                    state.statics.insert(idx, get_register(&registers, reg)?);
+                } else {
+                    // Only initialize generated composable singletons. The scope is
+                    // the current execution, including recursive reads in <clinit>.
+                    if owner
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.starts_with("ComposableSingletons$"))
+                        && state.initialized.insert(owner.to_owned())
+                        && let Some(init) = dex
+                            .find_class(owner)
+                            .and_then(|c| c.find_method("<clinit>"))
+                    {
+                        let site = state.site;
+                        execute_method(dex, init, call_depth + 1, &[], resources, state)?;
+                        state.site = site;
+                    }
+                    let value = if let Some(value) = state.statics.get(&idx) {
+                        value.clone()
+                    } else if opcode == OP_SGET_OBJECT
+                        && (owner.starts_with("Landroidx/compose/") || owner == "Lkotlin/Unit;")
+                    {
+                        let instance = state.allocate(&field.field_type);
+                        state.statics.insert(idx, instance.clone());
+                        instance
+                    } else if owner == "Ljava/lang/Boolean;"
+                        && matches!(field.name.as_str(), "TRUE" | "FALSE")
+                    {
+                        RegisterValue::BoxedBoolean(field.name == "TRUE")
+                    } else if opcode == OP_SGET_OBJECT
+                        && state.composing
+                        && dex.is_subtype(&field.field_type, "Landroid/app/Application;")
+                    {
+                        return Err(InterpreterError::ApplicationUnavailable(format!(
+                            "{}->{}",
+                            owner, field.name
+                        )));
+                    } else if opcode == OP_SGET_OBJECT {
+                        RegisterValue::Object
+                    } else {
+                        default_field_value(&field.field_type)
+                    };
+                    if let RegisterValue::Wide(n) = value {
+                        set_wide(&mut registers, reg, n)?;
+                    } else {
+                        set_register(&mut registers, reg, value)?;
+                    }
+                }
                 program_counter += 2;
             }
             OP_GOTO | OP_GOTO_16 | OP_GOTO_32 => {
@@ -657,11 +939,21 @@ fn execute_method(
                 };
                 program_counter = branch_target(program_counter, offset, code.instructions.len())?;
             }
+            0x2d..=0x31 | 0x7b..=0x8f | 0x9b..=0xaf | 0xbb..=0xcf => {
+                program_counter +=
+                    numeric::apply(&mut registers, &code.instructions[program_counter..])?;
+            }
             OP_IF_EQ | OP_IF_NE | OP_IF_LT | OP_IF_GE | OP_IF_GT | OP_IF_LE => {
                 let left_register = usize::from(((instruction >> 8) & 0x0f) as u8);
                 let right_register = usize::from((instruction >> 12) as u8);
                 let left = get_register(&registers, left_register)?;
                 let right = get_register(&registers, right_register)?;
+                if state.composing
+                    && (matches!(left, RegisterValue::Object)
+                        || matches!(right, RegisterValue::Object))
+                {
+                    return Err(InterpreterError::InvalidOperand);
+                }
                 let should_branch = match (left, right) {
                     (RegisterValue::Int(left), RegisterValue::Int(right)) => match opcode {
                         OP_IF_EQ => left == right,
@@ -696,7 +988,11 @@ fn execute_method(
                 let value = get_register(&registers, register)?;
                 let value = match value {
                     RegisterValue::Int(value) => value,
-                    _ => 0,
+                    RegisterValue::Object if state.composing => {
+                        return Err(InterpreterError::InvalidOperand);
+                    }
+                    _ if matches!(opcode, OP_IF_EQZ | OP_IF_NEZ) => 1,
+                    _ => return Err(InterpreterError::InvalidOperand),
                 };
                 let should_branch = match opcode {
                     OP_IF_EQZ => value == 0,
@@ -724,7 +1020,7 @@ fn execute_method(
                 let register = usize::from((instruction >> 8) as u8);
                 let value = match get_register(&registers, register)? {
                     RegisterValue::Int(value) => value,
-                    _ => 0,
+                    _ => return Err(InterpreterError::InvalidOperand),
                 };
                 let payload_offset = read_i32_instruction(&code.instructions, program_counter + 1)?;
                 let payload =
@@ -775,19 +1071,6 @@ fn execute_method(
                     .transpose()?
                     .unwrap_or(program_counter + 3);
             }
-            OP_RETURN | OP_RETURN_WIDE | OP_RETURN_OBJECT => {
-                return Ok(ActivityExecution {
-                    root_view: root_view.unwrap_or_else(|| {
-                        if root_candidate {
-                            diagnostic_view(activity_class_name, call_trace)
-                        } else {
-                            BasicView::Empty
-                        }
-                    }),
-                    executed_instructions,
-                    next_activity_class,
-                });
-            }
             OP_INVOKE_DIRECT
             | OP_INVOKE_SUPER
             | OP_INVOKE_STATIC
@@ -813,33 +1096,46 @@ fn execute_method(
                 let method_reference = dex
                     .method_reference(method_index)
                     .ok_or(InterpreterError::InvalidMethodReference)?;
-                call_trace.push(format!(
-                    "{}->{}",
-                    method_reference.declaring_class, method_reference.name
-                ));
                 let arguments = argument_registers
                     .iter()
                     .map(|register| get_register(&registers, usize::from(*register)))
                     .collect::<Result<Vec<_>, _>>()?;
+                // 35c/3rc count words. The high word must follow its low
+                // register in the original frame, not just in the argument copy.
+                let mut word =
+                    usize::from(!matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE));
+                for descriptor in &method_reference.parameter_types {
+                    if matches!(descriptor.as_str(), "J" | "D") {
+                        check_pair(&arguments, word)?;
+                        if argument_registers[word].checked_add(1)
+                            != Some(argument_registers[word + 1])
+                        {
+                            return Err(InterpreterError::InvalidOperand);
+                        }
+                        word += 2;
+                    } else {
+                        word += 1;
+                    }
+                }
+                if word != arguments.len() {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                expected_move = result_opcode(&method_reference.return_type);
+                let site = state.site;
                 pending_result = invoke_bridge(
                     opcode,
-                    method_reference.declaring_class.as_str(),
-                    method_reference.name.as_str(),
-                    method_reference.return_type.as_str(),
+                    method_reference,
                     arguments,
                     BridgeContext {
                         dex,
                         call_depth,
-                        call_trace,
                         resources,
                         argument_registers: &argument_registers,
                         registers: &mut registers,
-                        root_view: &mut root_view,
-                        next_activity_class: &mut next_activity_class,
-                        parameter_types: &method_reference.parameter_types,
-                        compose_content_active,
+                        state,
                     },
                 )?;
+                state.site = site;
                 program_counter += 3;
             }
             _ => {
@@ -853,22 +1149,31 @@ fn execute_method(
     Err(InterpreterError::InvalidInstruction)
 }
 
-fn diagnostic_view(activity_class_name: &str, call_trace: &[String]) -> BasicView {
-    let first_unsupported_operation = call_trace.get(call_trace.len().saturating_sub(4)).cloned();
-    let detail = if call_trace.is_empty() {
-        format!(
-            "{} 尚未接入当前支持的 Android View 桥接，已显示兼容性提示。",
-            activity_class_name
-        )
-    } else {
-        let start = call_trace.len().saturating_sub(4);
-        format!(
-            "{} 尚未接入当前支持的 Android View 桥接。最近调用 {}。",
-            activity_class_name,
-            call_trace[start..].join("、")
-        )
-    };
-    BasicView::diagnostic_with_operation("Activity 已启动", detail, first_unsupported_operation)
+fn result_opcode(ty: &str) -> Option<u8> {
+    match ty {
+        "V" => None,
+        "J" | "D" => Some(OP_MOVE_RESULT_WIDE),
+        t if t.starts_with('L') || t.starts_with('[') => Some(OP_MOVE_RESULT_OBJECT),
+        _ => Some(OP_MOVE_RESULT),
+    }
+}
+
+fn check_pair(registers: &[RegisterValue], source: usize) -> Result<(), InterpreterError> {
+    if !matches!(registers.get(source), Some(RegisterValue::Wide(_)))
+        || registers.get(source + 1) != Some(&RegisterValue::WideHigh)
+    {
+        return Err(InterpreterError::InvalidOperand);
+    }
+    Ok(())
+}
+
+fn set_wide(
+    registers: &mut [RegisterValue],
+    destination: usize,
+    value: i64,
+) -> Result<(), InterpreterError> {
+    set_register(registers, destination + 1, RegisterValue::WideHigh)?;
+    set_register(registers, destination, RegisterValue::Wide(value))
 }
 
 fn decode_invoke(
@@ -933,60 +1238,137 @@ fn decode_invoke_range(
 struct BridgeContext<'a> {
     dex: &'a DexFile,
     call_depth: u8,
-    call_trace: &'a mut Vec<String>,
     resources: Option<&'a RuntimeResources>,
     argument_registers: &'a [u16],
     registers: &'a mut [RegisterValue],
-    root_view: &'a mut Option<BasicView>,
-    next_activity_class: &'a mut Option<String>,
-    parameter_types: &'a [String],
-    compose_content_active: bool,
+    state: &'a mut Execution,
 }
 
 fn invoke_bridge(
     opcode: u8,
-    class_name: &str,
-    method_name: &str,
-    return_type: &str,
+    reference: &DexMethodReference,
     arguments: Vec<RegisterValue>,
     bridge: BridgeContext<'_>,
 ) -> Result<Option<RegisterValue>, InterpreterError> {
     let BridgeContext {
         dex,
         call_depth,
-        call_trace,
         resources,
         argument_registers,
         registers,
-        root_view,
-        next_activity_class,
-        parameter_types,
-        compose_content_active,
+        state,
     } = bridge;
-    let arguments = arguments
-        .into_iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let parameter_word_index =
-                if matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE) {
-                    Some(index)
-                } else if index > 0 {
-                    Some(index - 1)
-                } else {
-                    None
-                };
-            let parameter_index = parameter_word_index
-                .and_then(|word_index| parameter_index_for_word(word_index, parameter_types));
-            if matches!(value, RegisterValue::Object)
-                && let Some(parameter_index) = parameter_index
-                && let Some(class_name) = parameter_types.get(parameter_index)
-            {
-                new_instance(class_name.clone())
-            } else {
-                value
-            }
-        })
-        .collect::<Vec<_>>();
+    let class_name = reference.declaring_class.as_str();
+    let method_name = reference.name.as_str();
+    let return_type = reference.return_type.as_str();
+    let is_static = matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE);
+    let dynamic = matches!(
+        opcode,
+        OP_INVOKE_VIRTUAL
+            | OP_INVOKE_VIRTUAL_RANGE
+            | OP_INVOKE_INTERFACE
+            | OP_INVOKE_INTERFACE_RANGE
+    );
+    // On the initial Compose attachment the Activity is the decor view's
+    // lifecycle / model / saved-state owner, if it implements that interface.
+    if is_static
+        && matches!(arguments.as_slice(), [RegisterValue::DecorView])
+        && reference.parameter_types == ["Landroid/view/View;"]
+        && state
+            .objects
+            .iter()
+            .any(|instance| instance.callback.is_some())
+        && let Some(
+            activity @ RegisterValue::Instance {
+                class_name: activity_class,
+                ..
+            },
+        ) = state.activity.as_ref()
+        && dex.is_subtype(activity_class, return_type)
+        && dex
+            .find_class(return_type)
+            .is_some_and(|class| class.access_flags & 0x200 != 0)
+        && let Some(lookup) =
+            find_method(dex, class_name, reference, true).and_then(|m| m.code.as_ref())
+        && composition::is_view_tree_lookup(dex, lookup, return_type)
+    {
+        return Ok(Some(activity.clone()));
+    }
+    if (dynamic && method_name == "setContent" && composition::compose_view(dex, class_name))
+        || (is_static
+            && class_name == "Landroidx/activity/compose/ComponentActivityKt;"
+            && matches!(method_name, "setContent" | "setContent$default"))
+    {
+        composition::install(
+            dex, resources, state, call_depth, reference, &arguments, is_static,
+        )?;
+        return Ok(None);
+    }
+    if dynamic
+        && let [RegisterValue::BoxedBoolean(value)] = arguments.as_slice()
+        && class_name == "Ljava/lang/Boolean;"
+        && method_name == "booleanValue"
+        && return_type == "Z"
+    {
+        return Ok(Some(RegisterValue::Int(i32::from(*value))));
+    }
+    if state.composing
+        && dynamic
+        && method_name == "getValue"
+        && return_type == "Ljava/lang/Object;"
+        && let [
+            RegisterValue::Instance {
+                class_name: receiver,
+                id,
+            },
+        ] = arguments.as_slice()
+        && let Some(value) = composition::initial_value(dex, state, receiver, *id, reference)
+    {
+        return Ok(Some(value));
+    }
+    if dynamic
+        && matches!(arguments.first(), Some(RegisterValue::Composer))
+        && !class_name.starts_with("Landroidx/compose/")
+    {
+        return composition::group_call(dex, state, reference, &arguments, opcode);
+    }
+    if class_name.starts_with("Landroidx/compose/") && method_name != "<init>" {
+        return composition::invoke(
+            dex, resources, state, call_depth, reference, &arguments, opcode,
+        );
+    }
+    if let ("Ljava/lang/Integer;", "valueOf", [RegisterValue::Int(n)]) =
+        (class_name, method_name, arguments.as_slice())
+    {
+        return Ok(Some(RegisterValue::BoxedInt(*n)));
+    }
+    if let (
+        "Ljava/lang/Number;" | "Ljava/lang/Integer;",
+        "intValue",
+        [RegisterValue::BoxedInt(n)],
+    ) = (class_name, method_name, arguments.as_slice())
+    {
+        return Ok(Some(RegisterValue::Int(*n)));
+    }
+    if class_name == "Lkotlin/jvm/internal/Intrinsics;"
+        && is_static
+        && matches!(
+            method_name,
+            "checkNotNullParameter" | "checkNotNullExpressionValue" | "checkNotNull"
+        )
+    {
+        return if matches!(
+            arguments.first(),
+            None | Some(RegisterValue::Int(0) | RegisterValue::Object)
+        ) {
+            Err(InterpreterError::InvalidOperand)
+        } else {
+            Ok(None)
+        };
+    }
+    if class_name == "Ljava/lang/Object;" && method_name == "<init>" {
+        return Ok(None);
+    }
     if (opcode == OP_INVOKE_STATIC || opcode == OP_INVOKE_STATIC_RANGE)
         && class_name == VIEW_FACTORY_CLASS
         && method_name == "text"
@@ -1051,15 +1433,22 @@ fn invoke_bridge(
         )?;
         return Ok(None);
     }
-    if opcode == OP_INVOKE_VIRTUAL
-        || opcode == OP_INVOKE_VIRTUAL_RANGE
-        || opcode == OP_INVOKE_INTERFACE
+    if is_static
+        && (class_name == "Ljava/lang/Float;"
+            || (class_name == "Ljava/lang/Math;" && matches!(return_type, "D" | "F")))
+        && let Some(value) = numeric::java(class_name, method_name, &arguments)
     {
+        return Ok(Some(value));
+    }
+    if dynamic {
         match method_name {
             "getWindow" => {
-                return Ok(Some(new_instance("Landroid/view/Window;".to_string())));
+                return Ok(Some(state.allocate("Landroid/view/Window;")));
             }
-            "getDecorView" | "findViewById" | "getChildAt" => {
+            "getDecorView" if class_name == "Landroid/view/Window;" => {
+                return Ok(Some(RegisterValue::DecorView));
+            }
+            "findViewById" | "getChildAt" => {
                 return Ok(Some(RegisterValue::View(BasicView::column())));
             }
             "isAttachedToWindow" => return Ok(Some(RegisterValue::Int(1))),
@@ -1069,34 +1458,36 @@ fn invoke_bridge(
                     target_class: Some(target_class),
                 }) = arguments.get(1)
                 {
-                    *next_activity_class = Some(target_class.clone());
+                    state.next_activity_class = Some(target_class.clone());
                 }
                 return Ok(None);
             }
             "finish" => return Ok(None),
             "setContentView" => match arguments.get(1) {
                 Some(RegisterValue::View(view)) => {
-                    if !root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
-                        *root_view = Some(view.clone());
-                    }
+                    state.attached = None;
+                    state.root_view = Some(view.clone());
+                    return Ok(None);
+                }
+                Some(RegisterValue::Instance { id, class_name })
+                    if composition::compose_view(dex, class_name) =>
+                {
+                    composition::attach(dex, resources, state, call_depth, *id)?;
                     return Ok(None);
                 }
                 Some(RegisterValue::Instance { class_name, .. })
                     if is_android_view_class(dex, class_name) =>
                 {
-                    if root_view.is_none() {
-                        *root_view = Some(BasicView::diagnostic_with_operation(
-                            "Compose Runtime",
-                            format!("{} 尚未完成 Compose View 内容提取", class_name),
-                            Some("Activity.setContentView".to_string()),
-                        ));
-                    }
+                    state.attached = None;
+                    state.root_view = Some(BasicView::diagnostic_with_operation(
+                        "Activity 兼容性提示",
+                        format!("{class_name} 没有可用的界面内容"),
+                        Some("Activity.setContentView".into()),
+                    ));
                     return Ok(None);
                 }
                 Some(RegisterValue::Int(layout_id)) => {
-                    if root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
-                        return Ok(None);
-                    }
+                    state.attached = None;
                     let Some(resources) = resources else {
                         return Err(InterpreterError::InvalidViewArgument);
                     };
@@ -1105,7 +1496,7 @@ fn invoke_bridge(
                     };
                     let view = inflate_layout(&resources.table, layout_bytes)
                         .map_err(|_| InterpreterError::InvalidViewArgument)?;
-                    *root_view = Some(view);
+                    state.root_view = Some(view);
                     return Ok(None);
                 }
                 _ => return Err(InterpreterError::InvalidViewArgument),
@@ -1209,315 +1600,166 @@ fn invoke_bridge(
             _ => {}
         }
     }
-    if (opcode == OP_INVOKE_DIRECT
-        || opcode == OP_INVOKE_SUPER
-        || opcode == OP_INVOKE_DIRECT_RANGE
-        || opcode == OP_INVOKE_SUPER_RANGE)
-        && method_name == "<init>"
+    if matches!(opcode, OP_INVOKE_SUPER | OP_INVOKE_SUPER_RANGE) {
+        return Ok(None);
+    }
+    if dynamic
+        && method_name == "getCurrentModeType"
+        && class_name == "Landroid/app/UiModeManager;"
+        && return_type == "I"
     {
-        return Ok(None);
-    }
-    if opcode == OP_INVOKE_SUPER || opcode == OP_INVOKE_SUPER_RANGE {
-        return Ok(None);
-    }
-    if class_name == "Ljava/lang/StackTraceElement;" && method_name == "getClassName" {
-        return Ok(Some(RegisterValue::String(String::new())));
+        // Desktop compatibility profile uses UI_MODE_TYPE_NORMAL.
+        return Ok(Some(RegisterValue::Int(1)));
     }
     if class_name == "Ljava/lang/String;" && method_name == "equals" {
-        let equal = matches!(
-            (arguments.first(), arguments.get(1)),
-            (Some(RegisterValue::String(left)), Some(RegisterValue::String(right)))
-                if left == right
-        );
-        return Ok(Some(RegisterValue::Int(i32::from(equal))));
+        return Ok(Some(RegisterValue::Int(i32::from(
+            matches!(&arguments[..],
+            [RegisterValue::String(a),RegisterValue::String(b)] if a==b),
+        ))));
     }
-    if class_name == "LV1/i;"
-        && return_type == "V"
-        && matches!(method_name, "b" | "c" | "d" | "e" | "g" | "h")
+    if dynamic
+        && matches!(class_name, "Ljava/util/ArrayList;" | "Ljava/util/List;")
+        && let [RegisterValue::Instance { id, class_name }, rest @ ..] = arguments.as_slice()
+        && class_name == "Ljava/util/ArrayList;"
+    {
+        let list = &mut state.objects[*id].items;
+        let index =
+            |value: i32| usize::try_from(value).map_err(|_| InterpreterError::InvalidOperand);
+        match (method_name, rest) {
+            (
+                "toArray",
+                [
+                    RegisterValue::Instance {
+                        id: dest,
+                        class_name,
+                    },
+                ],
+            ) if class_name.starts_with("[L") => {
+                let copy = list.clone();
+                let len = state.objects[*dest].items.len();
+                if len < copy.len() {
+                    if copy.len() > 65536 - state.array_slots {
+                        return Err(InterpreterError::ExecutionLimit);
+                    }
+                    state.array_slots += copy.len();
+                    let array = state.allocate(class_name);
+                    state.objects.last_mut().unwrap().items = copy;
+                    return Ok(Some(array));
+                }
+                let out = &mut state.objects[*dest].items;
+                out[..copy.len()].clone_from_slice(&copy);
+                if len > copy.len() {
+                    out[copy.len()] = RegisterValue::Int(0);
+                }
+                return Ok(Some(rest[0].clone()));
+            }
+            ("add", [value]) => {
+                list.push(value.clone());
+                return Ok(Some(RegisterValue::Int(1)));
+            }
+            ("size", []) => return Ok(Some(RegisterValue::Int(list.len() as i32))),
+            ("isEmpty", []) => return Ok(Some(RegisterValue::Int(i32::from(list.is_empty())))),
+            ("get", [RegisterValue::Int(i)]) => {
+                return list
+                    .get(index(*i)?)
+                    .cloned()
+                    .map(Some)
+                    .ok_or(InterpreterError::InvalidOperand);
+            }
+            ("remove", [RegisterValue::Int(i)]) if reference.parameter_types == ["I"] => {
+                let i = index(*i)?;
+                if i >= list.len() {
+                    return Err(InterpreterError::InvalidOperand);
+                }
+                return Ok(Some(list.remove(i)));
+            }
+            ("set", [RegisterValue::Int(i), value]) => {
+                let slot = list
+                    .get_mut(index(*i)?)
+                    .ok_or(InterpreterError::InvalidOperand)?;
+                return Ok(Some(std::mem::replace(slot, value.clone())));
+            }
+            _ => {}
+        }
+    }
+    if method_name == "<init>"
+        && ((class_name.starts_with("Landroid/") || class_name.starts_with("Landroidx/"))
+            || !matches!(arguments.first(), Some(RegisterValue::Instance { .. })))
     {
         return Ok(None);
     }
-    if class_name == "LM/G0;" && method_name == "K" && return_type == "V" {
-        return Ok(None);
-    }
-    if (class_name == "Ljava/util/ArrayList;" || class_name == "Ljava/util/List;")
-        && let Some(list) = arguments.first().and_then(|value| match value {
-            RegisterValue::List(list) => Some(list.clone()),
-            RegisterValue::Instance { class_name, .. } if class_name == "Ljava/util/ArrayList;" => {
-                Some(Vec::new())
-            }
-            _ => None,
-        })
-    {
-        let receiver_register = argument_registers.first().copied();
-        let mut updated = list;
-        let index = arguments.get(1).and_then(|value| match value {
-            RegisterValue::Int(value) if *value >= 0 => usize::try_from(*value).ok(),
-            _ => None,
-        });
-        let result = match method_name {
-            "add" => {
-                if let Some(value) = arguments.get(1) {
-                    updated.push(value.clone());
-                }
-                Some(RegisterValue::Int(1))
-            }
-            "isEmpty" => Some(RegisterValue::Int(i32::from(updated.is_empty()))),
-            "size" => Some(RegisterValue::Int(updated.len() as i32)),
-            "get" => index.and_then(|index| updated.get(index).cloned()),
-            "remove" => index.and_then(|index| {
-                if index < updated.len() {
-                    Some(updated.remove(index))
-                } else {
-                    None
-                }
-            }),
-            "set" => index.and_then(|index| {
-                let value = arguments.get(2)?.clone();
-                if index < updated.len() {
-                    Some(std::mem::replace(&mut updated[index], value))
-                } else {
-                    None
-                }
-            }),
-            _ => None,
-        };
-        if let Some(receiver_register) = receiver_register {
-            set_register(
-                registers,
-                usize::from(receiver_register),
-                RegisterValue::List(updated),
-            )?;
-        }
-        if result.is_some() || matches!(method_name, "add" | "isEmpty" | "size") {
-            return Ok(result);
-        }
-    }
-    if class_name == "Ljava/util/Iterator;" && method_name == "hasNext" {
-        return Ok(Some(RegisterValue::Int(0)));
-    }
-    if class_name == "Ljava/util/Iterator;" && method_name == "next" {
-        return Ok(Some(RegisterValue::Object));
-    }
-    if class_name.contains("androidx/compose") {
-        let text = arguments.first().and_then(|value| match value {
-            RegisterValue::String(text) => Some(text.as_str()),
-            _ => None,
-        });
-        let is_static = matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE);
-        if let Some(view) = ComposeBridge::direct_text_call(
-            class_name,
-            is_static,
-            return_type,
-            parameter_types,
-            method_name,
-            text,
-            compose_content_active,
-        ) {
-            if !root_view.as_ref().is_some_and(BasicView::is_diagnostic) {
-                if let Some(root) = root_view.as_mut() {
-                    if !root.append_child(view.clone()) {
-                        *root = view.clone();
-                    }
-                } else {
-                    *root_view = Some(view.clone());
-                }
-            }
-            return Ok(Some(RegisterValue::View(view)));
-        }
-        *root_view = Some(ComposeBridge::diagnostic_for(format!(
-            "{}->{}",
-            class_name, method_name
-        )));
-        return Ok(Some(RegisterValue::Object));
-    }
-    if method_name == "setContent" {
-        if call_depth < 8
-            && let Some(RegisterValue::Instance { class_name, .. }) = arguments.get(1)
-            && let Some(class) = dex.find_class(class_name)
-        {
-            let lambda_method = ["invoke", "invokeSuspend", "m"]
-                .iter()
-                .find_map(|name| class.find_method(name));
-            if let Some(lambda_method) = lambda_method
-                && let Some(lambda_code) = lambda_method.code.as_ref()
-            {
-                let mut lambda_arguments = vec![new_instance(class_name.clone())];
-                while lambda_arguments.len() < usize::from(lambda_code.ins_size) {
-                    lambda_arguments.push(RegisterValue::Object);
-                }
-                let owner_class_name =
-                    descriptor_to_class_name(class_name).unwrap_or_else(|| class_name.to_string());
-                match execute_method(
-                    dex,
-                    lambda_code,
-                    &owner_class_name,
-                    call_depth + 1,
-                    &lambda_arguments,
-                    resources,
-                    call_trace,
-                    true,
-                    true,
-                ) {
-                    Ok(execution) => {
-                        if !execution.root_view.is_empty()
-                            && (execution.root_view.is_diagnostic()
-                                || !root_view.as_ref().is_some_and(BasicView::is_diagnostic))
-                        {
-                            *root_view = Some(execution.root_view);
-                        }
-                        return Ok(None);
-                    }
-                    Err(error) => {
-                        *root_view = Some(BasicView::diagnostic_with_operation(
-                            "Compose Runtime",
-                            format!("{}->setContent 执行失败：{error}", class_name),
-                            Some(format!("{}->setContent", class_name)),
-                        ));
-                        return Ok(None);
-                    }
-                }
-            }
-        }
-        *root_view = Some(ComposeBridge::diagnostic_for(format!(
-            "{}->{}",
-            class_name, method_name
-        )));
-        return Ok(Some(RegisterValue::Object));
-    }
-    let dispatch_class_name = if (opcode == OP_INVOKE_VIRTUAL
-        || opcode == OP_INVOKE_VIRTUAL_RANGE
-        || opcode == OP_INVOKE_INTERFACE)
-        && let Some(RegisterValue::Instance { class_name, .. }) = arguments.first()
-        && dex
-            .find_class(class_name)
-            .and_then(|class| class.find_method(method_name))
-            .filter(|method| method.access_flags & 0x0008 == 0)
-            .and_then(|method| method.code.as_ref())
-            .is_some()
-    {
-        class_name.clone()
-    } else {
-        class_name.to_string()
-    };
-    let has_internal_code = dex
-        .find_class(dispatch_class_name.as_str())
-        .and_then(|class| class.find_method(method_name))
-        .and_then(|method| method.code.as_ref())
-        .is_some();
-    if call_depth >= 8 && has_internal_code {
-        return Err(InterpreterError::ExecutionLimit);
-    }
-    if call_depth < 8
-        && let Some(class) = dex.find_class(dispatch_class_name.as_str())
-        && let Some(method) = class.find_method(method_name)
-        && let Some(code) = method.code.as_ref()
-    {
-        let owner_class_name = descriptor_to_class_name(dispatch_class_name.as_str())
-            .unwrap_or_else(|| dispatch_class_name.clone());
-        let opcode_has_receiver = !matches!(opcode, OP_INVOKE_STATIC | OP_INVOKE_STATIC_RANGE);
-        let nested_arguments = if method.access_flags & 0x0008 != 0 && opcode_has_receiver {
-            arguments.get(1..).unwrap_or(&[])
+    let receiver =
+        if dynamic && let Some(RegisterValue::Instance { class_name, .. }) = arguments.first() {
+            Some(class_name.as_str())
         } else {
-            arguments.as_slice()
+            None
         };
-        let nested = match execute_method(
-            dex,
-            code,
-            &owner_class_name,
-            call_depth + 1,
-            nested_arguments,
-            resources,
-            call_trace,
-            compose_content_active,
-            false,
-        ) {
-            Ok(nested) => nested,
-            Err(error) => {
-                let operation = format!("{}->{}", dispatch_class_name, method_name);
-                *root_view = Some(BasicView::diagnostic_with_operation(
-                    "Activity 已启动",
-                    format!("{operation} 执行失败：{error}"),
-                    Some(operation),
-                ));
-                return Ok(Some(RegisterValue::Object));
-            }
-        };
-        if !nested.root_view.is_empty()
-            && (nested.root_view.is_diagnostic()
-                || !root_view.as_ref().is_some_and(BasicView::is_diagnostic))
-        {
-            *root_view = Some(nested.root_view);
-        }
-        if nested.next_activity_class.is_some() {
-            *next_activity_class = nested.next_activity_class;
-        }
-        return Ok(Some(RegisterValue::Object));
+    let target = receiver
+        .and_then(|name| find_method(dex, name, reference, false))
+        .or_else(|| find_method(dex, class_name, reference, is_static));
+    if let Some(method) = target {
+        return execute_method(dex, method, call_depth + 1, &arguments, resources, state);
     }
-    if matches!(
-        opcode,
-        OP_INVOKE_DIRECT
-            | OP_INVOKE_SUPER
-            | OP_INVOKE_STATIC
-            | OP_INVOKE_VIRTUAL
-            | OP_INVOKE_INTERFACE
-            | OP_INVOKE_VIRTUAL_RANGE
-            | OP_INVOKE_SUPER_RANGE
-            | OP_INVOKE_DIRECT_RANGE
-            | OP_INVOKE_STATIC_RANGE
-            | OP_INVOKE_INTERFACE_RANGE
-    ) {
-        return Ok(match return_type {
-            "V" => None,
-            return_type if return_type.starts_with('L') || return_type.starts_with('[') => {
-                Some(new_instance(return_type.to_string()))
-            }
-            _ => Some(RegisterValue::Int(0)),
-        });
+    if dynamic
+        && class_name == "Ljava/lang/Object;"
+        && method_name == "equals"
+        && return_type == "Z"
+        && let [left, right] = arguments.as_slice()
+    {
+        return Ok(Some(RegisterValue::Int(i32::from(left == right))));
     }
-    Err(InterpreterError::UnsupportedMethod {
-        class_name: class_name.to_string(),
-        method_name: method_name.to_string(),
-        opcode,
+    if state.composing {
+        return Err(unsupported(reference, opcode));
+    }
+    Ok(match return_type {
+        "V" => None,
+        "D" | "J" => Some(RegisterValue::Wide(0)),
+        t if t.starts_with('L') || t.starts_with('[') => Some(state.allocate(t)),
+        _ => Some(RegisterValue::Int(0)),
     })
 }
 
-fn parameter_index_for_word(word_index: usize, parameter_types: &[String]) -> Option<usize> {
-    let mut current_word = 0usize;
-    for (parameter_index, parameter_type) in parameter_types.iter().enumerate() {
-        let width = if parameter_type == "J" || parameter_type == "D" {
-            2
-        } else {
-            1
-        };
-        if word_index < current_word + width {
-            return Some(parameter_index);
+fn unsupported(reference: &DexMethodReference, opcode: u8) -> InterpreterError {
+    InterpreterError::UnsupportedMethod {
+        class_name: reference.declaring_class.clone(),
+        method_name: reference.name.clone(),
+        opcode,
+    }
+}
+
+fn find_method<'a>(
+    dex: &'a DexFile,
+    class_name: &str,
+    reference: &DexMethodReference,
+    is_static: bool,
+) -> Option<&'a DexMethod> {
+    let mut current = class_name;
+    for _ in 0..16 {
+        let class = dex.find_class(current)?;
+        if let Some(method) = class.methods.iter().find(|m| {
+            m.name == reference.name
+                && m.code.is_some()
+                && (m.access_flags & 8 != 0) == is_static
+                && dex.method_reference(m.method_index).is_some_and(|r| {
+                    r.parameter_types == reference.parameter_types
+                        && r.return_type == reference.return_type
+                })
+        }) {
+            return Some(method);
         }
-        current_word += width;
+        if reference.name == "<init>" || is_static {
+            break;
+        }
+        current = class.superclass.as_deref()?;
     }
     None
 }
 
-fn new_instance(class_name: String) -> RegisterValue {
-    RegisterValue::Instance {
-        class_name,
-        fields: Rc::new(RefCell::new(BTreeMap::new())),
-    }
-}
-
 fn default_field_value(field_type: &str) -> RegisterValue {
-    if field_type == "Z"
-        || field_type == "B"
-        || field_type == "C"
-        || field_type == "S"
-        || field_type == "I"
-        || field_type == "J"
-        || field_type == "F"
-        || field_type == "D"
-    {
-        RegisterValue::Int(0)
+    if matches!(field_type, "J" | "D") {
+        RegisterValue::Wide(0)
     } else {
-        RegisterValue::Object
+        RegisterValue::Int(0)
     }
 }
 
@@ -1555,7 +1797,7 @@ fn get_register(
         .ok_or(InterpreterError::InvalidRegisterAt {
             index,
             size: registers.len(),
-            context: current_execution_context(),
+            context: None,
         })
 }
 
@@ -1568,7 +1810,7 @@ fn set_register(
         return Err(InterpreterError::InvalidRegisterAt {
             index,
             size: registers.len(),
-            context: current_execution_context(),
+            context: None,
         });
     }
     let register = &mut registers[index];
@@ -1576,24 +1818,27 @@ fn set_register(
     Ok(())
 }
 
-fn copy_register(
-    registers: &mut [RegisterValue],
-    destination: usize,
-    source: usize,
-) -> Result<(), InterpreterError> {
-    let value = registers
-        .get(source)
-        .cloned()
-        .ok_or(InterpreterError::InvalidRegisterAt {
-            index: source,
-            size: registers.len(),
-            context: current_execution_context(),
-        })?;
-    set_register(registers, destination, value)
+fn wide_value(registers: &[RegisterValue], source: usize) -> Result<i64, InterpreterError> {
+    check_pair(registers, source)?;
+    match registers[source] {
+        RegisterValue::Wide(n) => Ok(n),
+        _ => Err(InterpreterError::InvalidOperand),
+    }
 }
 
-fn current_execution_context() -> Option<ExecutionContext> {
-    EXECUTION_CONTEXT.with(|context| context.borrow().clone())
+fn copy_register(
+    registers: &mut [RegisterValue],
+    dest: usize,
+    source: usize,
+    wide: bool,
+) -> Result<(), InterpreterError> {
+    if wide {
+        let value = wide_value(registers, source)?;
+        set_wide(registers, dest, value)
+    } else {
+        let value = get_register(registers, source)?;
+        set_register(registers, dest, value)
+    }
 }
 
 fn read_i32_instruction(instructions: &[u16], index: usize) -> Result<i32, InterpreterError> {

@@ -61,13 +61,13 @@ impl fmt::Display for ActivityLoadError {
                 write!(formatter, "AndroidManifest.xml has no launchable Activity")
             }
             Self::DexMissing => write!(formatter, "classes.dex is missing from the APK"),
-            Self::DexTooLarge => write!(formatter, "classes.dex exceeds the size limit"),
-            Self::DexUnreadable => write!(formatter, "classes.dex could not be read"),
-            Self::DexInvalid(detail) => write!(formatter, "classes.dex is invalid: {detail}"),
+            Self::DexTooLarge => write!(formatter, "DEX files exceed the combined size limit"),
+            Self::DexUnreadable => write!(formatter, "DEX file could not be read"),
+            Self::DexInvalid(detail) => write!(formatter, "DEX file is invalid: {detail}"),
             Self::ActivityClassMissing(class_name) => {
                 write!(
                     formatter,
-                    "Activity class is missing from classes.dex: {class_name}"
+                    "Activity class is missing from the APK DEX files: {class_name}"
                 )
             }
             Self::ResourcesUnreadable => write!(formatter, "resources.arsc could not be read"),
@@ -217,9 +217,30 @@ pub fn load_apk_activity(path: &Path) -> Result<LoadedActivity, ActivityLoadErro
         .launch_activity
         .ok_or(ActivityLoadError::LaunchActivityMissing)?;
     let descriptor = format!("L{};", class_name.replace('.', "/"));
-    let dex_bytes = read_dex(&mut archive)?;
-    let dex = DexFile::parse(&dex_bytes)
-        .map_err(|error| ActivityLoadError::DexInvalid(error.to_string()))?;
+    // Keep one index space. A debug APK can place all its app code after the library DEX.
+    let mut remaining = MAX_DEX_BYTES;
+    let mut index = 1;
+    let dex = loop {
+        let name = if index == 1 {
+            "classes.dex".to_string()
+        } else {
+            format!("classes{index}.dex")
+        };
+        let Some(bytes) = read_dex(&mut archive, &name, remaining)? else {
+            return Err(if index == 1 {
+                ActivityLoadError::DexMissing
+            } else {
+                ActivityLoadError::ActivityClassMissing(class_name)
+            });
+        };
+        remaining -= bytes.len();
+        let candidate = DexFile::parse(&bytes)
+            .map_err(|error| ActivityLoadError::DexInvalid(format!("{name}: {error}")))?;
+        if candidate.find_class(&descriptor).is_some() {
+            break candidate;
+        }
+        index += 1;
+    };
     let resources = read_resources(&mut archive)?;
     let class = dex
         .find_class(&descriptor)
@@ -288,23 +309,27 @@ fn read_resources(
     Ok(Some(RuntimeResources { table, layouts }))
 }
 
-fn read_dex(archive: &mut ZipArchive<File>) -> Result<Vec<u8>, ActivityLoadError> {
-    let mut dex_entry = match archive.by_name("classes.dex") {
+fn read_dex(
+    archive: &mut ZipArchive<File>,
+    name: &str,
+    remaining: usize,
+) -> Result<Option<Vec<u8>>, ActivityLoadError> {
+    let mut dex_entry = match archive.by_name(name) {
         Ok(entry) => entry,
-        Err(ZipError::FileNotFound) => return Err(ActivityLoadError::DexMissing),
+        Err(ZipError::FileNotFound) => return Ok(None),
         Err(ZipError::Io(_)) | Err(_) => return Err(ActivityLoadError::DexUnreadable),
     };
-    if dex_entry.size() > MAX_DEX_BYTES as u64 {
+    if dex_entry.size() > remaining as u64 {
         return Err(ActivityLoadError::DexTooLarge);
     }
     let mut dex_bytes = Vec::with_capacity(dex_entry.size() as usize);
     dex_entry
         .by_ref()
-        .take((MAX_DEX_BYTES as u64) + 1)
+        .take((remaining as u64) + 1)
         .read_to_end(&mut dex_bytes)
         .map_err(|_| ActivityLoadError::DexUnreadable)?;
-    if dex_bytes.len() > MAX_DEX_BYTES {
+    if dex_bytes.len() > remaining {
         return Err(ActivityLoadError::DexTooLarge);
     }
-    Ok(dex_bytes)
+    Ok(Some(dex_bytes))
 }

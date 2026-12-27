@@ -1,4 +1,4 @@
-use crate::view::BasicView;
+use crate::view::{BasicView, LayoutParams};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposeLayout {
@@ -49,10 +49,11 @@ impl ComposeBridge {
         if !compose_content_active
             || !is_static
             || return_type != "V"
-            || method_name != "Text"
-            || !class_name.ends_with("/TextKt;")
-            || !(class_name.contains("/compose/material")
-                || class_name.contains("/compose/foundation/text"))
+            || !matches!(method_name, "Text" | "Text--4IGK_g")
+            || !matches!(
+                class_name,
+                "Landroidx/compose/material3/TextKt;" | "Landroidx/compose/material/TextKt;"
+            )
             || parameter_types.first().map(String::as_str) != Some("Ljava/lang/String;")
         {
             return None;
@@ -116,5 +117,147 @@ impl ComposeNodeBuilder {
                 padding: self.padding,
             },
         }
+    }
+}
+
+// Scopes are driven by executed calls. A measure policy alone does not create a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Container {
+    Column,
+    Row,
+    Button,
+}
+
+#[derive(Default)]
+pub(crate) struct Composition {
+    roots: Vec<BasicView>,
+    frames: Vec<Frame>,
+}
+
+struct Frame {
+    kind: Option<Container>,
+    children: Vec<BasicView>,
+    created: bool,
+    inline: bool,
+    spacing: u32,
+    modifier: Option<LayoutParams>,
+}
+
+impl Composition {
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn start(&mut self, kind: Option<Container>) -> bool {
+        // Bound both the recursive View model and the host's JSON depth.
+        if self.frames.len() >= 32 {
+            return false;
+        }
+        self.frames.push(Frame {
+            kind,
+            children: Vec::new(),
+            created: kind.is_some(),
+            inline: kind.is_none(),
+            spacing: 0,
+            modifier: None,
+        });
+        true
+    }
+
+    pub fn create(&mut self) -> bool {
+        let Some(frame) = self.frames.last_mut() else {
+            return false;
+        };
+        if frame.created {
+            return false;
+        }
+        frame.created = true;
+        true
+    }
+
+    pub fn set_policy(&mut self, kind: Container, spacing: u32) -> bool {
+        let Some(frame) = self.frames.last_mut() else {
+            return false;
+        };
+        if !frame.created || frame.kind.is_some() {
+            return false;
+        }
+        frame.kind = Some(kind);
+        frame.spacing = spacing;
+        true
+    }
+
+    pub fn set_modifier(&mut self, params: LayoutParams) -> bool {
+        let Some(frame) = self.frames.last_mut() else {
+            return false;
+        };
+        if !frame.created || frame.modifier.is_some() {
+            return false;
+        }
+        frame.modifier = Some(params);
+        true
+    }
+
+    pub fn emit(&mut self, node: BasicView) -> bool {
+        if let Some(parent) = self.frames.last_mut() {
+            if parent.kind.is_none() {
+                return false;
+            }
+            parent.children.push(node);
+        } else {
+            self.roots.push(node);
+        }
+        true
+    }
+
+    pub fn close(&mut self, expected: Option<Container>) -> bool {
+        let Some(Frame {
+            kind: Some(kind),
+            children,
+            spacing,
+            modifier,
+            inline,
+            ..
+        }) = self.frames.pop()
+        else {
+            return false;
+        };
+        if inline != expected.is_none()
+            || expected.is_some_and(|v| v != kind)
+            || children.is_empty()
+        {
+            return false;
+        }
+        let view = match kind {
+            Container::Column => BasicView::Column {
+                children,
+                spacing,
+                padding: 0,
+            },
+            Container::Row => BasicView::Row {
+                children,
+                spacing,
+                padding: 0,
+            },
+            Container::Button => {
+                let mut children = children.into_iter();
+                let (Some(BasicView::Text { text }), None) = (children.next(), children.next())
+                else {
+                    return false;
+                };
+                BasicView::Button { text }
+            }
+        };
+        self.emit(match modifier {
+            Some(params) => view.with_layout(params),
+            None => view,
+        })
+    }
+
+    pub fn finish(mut self) -> Option<BasicView> {
+        if !self.frames.is_empty() || self.roots.len() != 1 {
+            return None;
+        }
+        self.roots.pop()
     }
 }

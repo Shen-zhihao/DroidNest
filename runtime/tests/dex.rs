@@ -53,10 +53,9 @@ fn rejects_truncated_or_invalid_dex() {
 }
 
 #[test]
+#[ignore = "requires Airhand 1.0.3 in DROIDNEST_AIRHAND_APK"]
 fn reads_parameter_types_from_real_airhand_dex() {
-    let Some(apk) = std::env::var_os("DROIDNEST_AIRHAND_APK") else {
-        return;
-    };
+    let apk = std::env::var_os("DROIDNEST_AIRHAND_APK").expect("set DROIDNEST_AIRHAND_APK");
     let loaded = droidnest_runtime::load_apk_activity(std::path::Path::new(&apk))
         .expect("load real Airhand APK");
     let method = loaded
@@ -69,6 +68,13 @@ fn reads_parameter_types_from_real_airhand_dex() {
         .method_reference(method.method_index)
         .expect("find Airhand helper reference");
 
-    assert_eq!(reference.parameter_types.len(), 2);
-    assert!(reference.parameter_types[0].starts_with('L'));
+    assert_eq!(reference.parameter_types, ["Lb/m;", "LU/b;"]);
+}
+
+#[test]
+fn rejects_unaligned_class_interface_lists() {
+    let mut dex = build_minimal_dex("LTest;", "Ljava/lang/Object;");
+    let offset = u32::from_le_bytes(dex[0x64..0x68].try_into().unwrap()) as usize;
+    dex[offset + 12..offset + 16].copy_from_slice(&1u32.to_le_bytes());
+    assert!(DexFile::parse(&dex).is_err());
 }
