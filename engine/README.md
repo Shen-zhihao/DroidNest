@@ -67,12 +67,14 @@ it with Back. It does not request an SMS or submit credentials.
 
 ## Local desktop build
 
-Set `GRADLE` to the Gradle executable if it is not on PATH. Build on Apple
-Silicon using a JDK 21 installation with jlink and the macOS sandbox tools.
-The output must be a new path.
+Run `./build.sh` from the repository root on Apple Silicon with JDK 21
+and jlink. It finds Gradle 8.11.1 in the wrapper cache or uses Gradle on
+PATH. Set `GRADLE` to override discovery. The output is `DroidNest.dmg` in
+the repository root. The script does not install the app.
+
+After manually copying the app to `~/Applications`, verify the installed helper.
 
 ```sh
-./scripts/package-macos-app.sh --local-engine "$HOME/Applications/DroidNest.app"
 export DROIDNEST_ENGINE_RUNTIME="$HOME/Applications/DroidNest.app/Contents/Helpers/droidnest-runtime"
 python3 -B scripts/test_airhand_engine.py
 DROIDNEST_RUNTIME_PATH="$DROIDNEST_ENGINE_RUNTIME" ./scripts/verify-real-apk.sh "$DROIDNEST_AIRHAND_APK"

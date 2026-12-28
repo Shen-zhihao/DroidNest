@@ -54,8 +54,12 @@ struct DroidNestApp: App {
     }
     .defaultSize(width: 400, height: 780)
 
-    MenuBarExtra("DroidNest", systemImage: "shippingbox.fill") {
+    MenuBarExtra {
       MenuBarContentView(model: model)
+    } label: {
+      Image(nsImage: DroidNestMark.menuIcon)
+        .renderingMode(.template)
+        .accessibilityLabel("DroidNest")
     }
   }
 }

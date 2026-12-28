@@ -6,3 +6,6 @@ xcuserdata/
 *.swp
 target/
 dist/
+/DroidNest.dmg
+/DroidNest-Brand.zip
+/.droidnest-build.*/

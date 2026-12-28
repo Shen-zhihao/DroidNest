@@ -43,6 +43,7 @@ mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Helpers" "$app_bundl
 cp "$swift_binary" "$app_bundle/Contents/MacOS/DroidNest"
 cp "$runtime_binary" "$app_bundle/Contents/Helpers/droidnest-runtime"
 cp "$project_root/macOS/Resources/Info.plist" "$app_bundle/Contents/Info.plist"
+cp "$project_root/brand/macOS/DroidNest.icns" "$app_bundle/Contents/Resources/"
 cp "$project_root/runtime/third-party/elf-LICENSE-MIT" "$app_bundle/Contents/Resources/Licenses/"
 chmod +x "$app_bundle/Contents/MacOS/DroidNest" "$app_bundle/Contents/Helpers/droidnest-runtime"
 

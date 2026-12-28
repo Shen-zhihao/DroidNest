@@ -1,5 +1,7 @@
 # DroidNest
 
+[![DroidNest](brand/github/banner.png)](brand/README.md)
+
 DroidNest is a source-available compatibility layer for running selected Android APKs as individual macOS applications.
 
 The long-term goal is a Coherence-like experience. An Android app should launch from Finder, Dock, or Spotlight in its own resizable Mac window, without exposing an Android desktop or asking the user to operate a full virtual machine.
@@ -28,6 +30,18 @@ This split keeps the host application lightweight by using macOS frameworks that
 
 Requirements are macOS 14 or newer, Xcode 16 or newer (Swift 6), and Rust 1.88 or newer with Cargo.
 
+### Full local installer
+
+On Apple Silicon with JDK 21 and Gradle 8.11.1, run this from the repository root.
+
+```sh
+./build.sh
+```
+
+The script finds Gradle in the local wrapper cache or on PATH. It writes `DroidNest.dmg` to the repository root and prints its path. A successful build replaces the previous image after verification. Nothing is installed or launched. To install manually, open the DMG and drag DroidNest to Applications.
+
+### Development builds
+
 Build and test the Rust runtime first:
 
 ```bash
@@ -52,13 +66,7 @@ The packaging script builds both Release executables and assembles a local app b
 open dist/DroidNest.app
 ```
 
-For the Airhand experiment, install Gradle 8.11.1 and JDK 21 for the **build** and choose a fresh output path.
-
-```sh
-./scripts/package-macos-app.sh --local-engine "$HOME/Applications/DroidNest.app"
-```
-
-Open the app and choose **DroidNest → 设为 APK 默认打开方式…** to associate APKs with it. The local bundle includes its own trimmed Java runtime. It starts offline. Changing network access in the Activity toolbar restarts the session and discards input. Use only an authorized test account. This development build is intended for local validation. No APK, system image or distributable runtime binaries are checked in.
+For Airhand, use the full local installer above. After installing, choose **DroidNest → 设为 APK 默认打开方式…** to associate APKs with it. The full bundle includes its own trimmed Java runtime. It starts offline. Changing network access in the Activity toolbar restarts the session and discards input. Use only an authorized test account. This development build is intended for local validation. No APK, system image or distributable runtime binaries are checked in.
 
 When macOS routes an APK to DroidNest, the host imports it and requests an Activity window. Reopening the same APK requests its existing window and keeps the running session alive. When automatically opening a replacement APK, DroidNest starts it before retiring the old copy. A failed startup or diagnostic screen leaves the previous version installed. The app keeps imported APKs in `~/Library/Application Support/DroidNest/`, restores the catalog on launch, and exposes the installed applications through its menu bar item.
 

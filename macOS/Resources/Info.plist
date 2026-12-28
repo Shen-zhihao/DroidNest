@@ -6,6 +6,8 @@
   <string>com.droidnest.app</string>
   <key>CFBundleName</key>
   <string>DroidNest</string>
+  <key>CFBundleIconFile</key>
+  <string>DroidNest.icns</string>
   <key>CFBundleExecutable</key>
   <string>DroidNest</string>
   <key>CFBundlePackageType</key>
