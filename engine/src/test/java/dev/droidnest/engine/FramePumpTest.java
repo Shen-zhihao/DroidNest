@@ -1,11 +1,19 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
-import org.robolectric.android.controller.ActivityController;
-
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowPackageManager;
+
 import java.nio.file.Path;
 import java.util.Arrays;
+
+import static org.junit.Assert.*;
 
 public final class FramePumpTest extends AndroidSession {
     public static void main(String[] args) {
@@ -43,12 +51,7 @@ public final class FramePumpTest extends AndroidSession {
             throw new AssertionError("phone field did not replace the placeholder");
         }
         if (Arrays.equals(after, entered)) throw new AssertionError("no keyboard input");
-        pump.tap(344, 40);
-        pump.frame(450);
-        if (!hasInk(pump, 275, 125, 345, 160)) throw new AssertionError("language popup missing");
-        pump.key("escape");
-        pump.frame(450);
-        if (hasInk(pump, 275, 125, 345, 160)) throw new AssertionError("popup did not close");
+        verifyPopup(pump);
         pump.tap(344, 40);
         pump.frame(450);
         pump.tap(300, 142);
@@ -57,6 +60,111 @@ public final class FramePumpTest extends AndroidSession {
             throw new AssertionError("language change lost the new Activity or form state");
         }
         System.out.println("frames: login, validation, typing, menu, back and English recreation verified");
+        verifyTargets(pump);
+        verifyNavigation(pump);
+        verifyStack(pump);
+        System.out.println("frames: Activity targets, extras, Back, stack limit and shutdown verified");
+    }
+
+    private static Activity foreground() {
+        var resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED);
+        assertEquals("expected one resumed Activity", 1, resumed.size());
+        return resumed.iterator().next();
+    }
+
+    private static void verifyPopup(FramePump pump) {
+        Activity owner = foreground();
+        pump.tap(344, 40);
+        pump.frame(450);
+        assertTrue("language popup missing", hasInk(pump, 275, 125, 345, 160));
+        pump.key("escape");
+        pump.frame(450);
+        assertSame(owner, foreground());
+        assertFalse("popup did not close", hasInk(pump, 275, 125, 345, 160));
+    }
+
+    private static void verifyTargets(FramePump pump) throws Exception {
+        Activity login = foreground();
+        // Resolve the real session class without initializing or launching it.
+        String session = "app.airhand.android.ui.session.SessionActivity";
+        assertEquals(session, FramePump.resolveActivity(login.getApplication(),
+                new Intent().setClassName(login, session)).getName());
+        login.startActivity(new Intent(Intent.ACTION_MAIN).setPackage(login.getPackageName()));
+        login.startActivity(new Intent().setClassName("other.app", login.getClass().getName()));
+        login.startActivity(new Intent(login, login.getClass()).setPackage("other.app"));
+        var framework = new Intent(login, Activity.class);
+        login.startActivity(framework);
+        login.startActivity(new Intent(login, Service.class));
+        pump.frame(500);
+        assertSame(login, foreground());
+
+        var manager = login.getPackageManager();
+        ShadowPackageManager packages = Shadow.extract(manager);
+        // A synthetic registration by Robolectric is not an APK declaration.
+        packages.addActivityIfNotPresent(framework.getComponent());
+        try {
+            assertNull(FramePump.resolveActivity(login.getApplication(), framework));
+        } finally {
+            packages.removeActivity(framework.getComponent());
+        }
+        var original = manager.getActivityInfo(login.getComponentName(), 0);
+        var isolated = new ActivityInfo(original);
+        isolated.processName = login.getPackageName() + ":other";
+        try {
+            packages.addOrUpdateActivity(isolated);
+            assertNull(FramePump.resolveActivity(login.getApplication(), new Intent(login, login.getClass())));
+        } finally {
+            packages.addOrUpdateActivity(original);
+        }
+    }
+
+    private static void verifyNavigation(FramePump pump) {
+        // Only launch copies of the login screen.
+        Activity login = foreground();
+        login.startActivity(new Intent(login, login.getClass()).putExtra("probe", 42));
+        pump.frame(1500);
+        Activity child = foreground();
+        assertNotSame(login, child);
+        assertEquals(42, child.getIntent().getIntExtra("probe", 0));
+        assertEquals(Stage.STOPPED, ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(login));
+        assertTrue("child login missing", pump.hasLoginControls());
+        verifyPopup(pump);
+        child.recreate();
+        pump.frame(650);
+        Activity replacement = foreground();
+        assertTrue(child.isDestroyed());
+        assertEquals(42, replacement.getIntent().getIntExtra("probe", 0));
+        pump.key("escape");
+        pump.frame(500);
+        assertTrue(replacement.isDestroyed());
+        assertSame(login, foreground());
+        assertTrue("parent window missing", pump.hasLoginControls());
+        assertTrue("form state lost on Back", hasInk(pump, 39, 310, 80, 340));
+        assertFalse("placeholder reappeared on Back", hasInk(pump, 98, 315, 160, 343));
+    }
+
+    private static void verifyStack(FramePump pump) {
+        Activity login = foreground();
+        for (int i = 1; i <= 4; i++) {
+            login.startActivity(new Intent(login, login.getClass()).putExtra("probe", i));
+        }
+        pump.frame(500);
+        Activity top = foreground();
+        assertEquals(3, top.getIntent().getIntExtra("probe", 0));
+        top.startActivity(new Intent(top, top.getClass()));
+        top.finish();
+        pump.frame(500);
+        assertTrue(top.isDestroyed());
+        assertFalse(foreground().getIntent().hasExtra("probe"));
+        login.finish();
+        pump.frame(100);
+        assertTrue("finished background window retained", login.isDestroyed());
+        pump.close();
+        var monitor = ActivityLifecycleMonitorRegistry.getInstance();
+        assertTrue(monitor.getActivitiesInStage(Stage.RESUMED).isEmpty());
+        assertTrue(monitor.getActivitiesInStage(Stage.STOPPED).isEmpty());
+        assertThrows(IllegalStateException.class, () -> pump.frame(100));
+        assertThrows(IllegalStateException.class, () -> pump.frame(0));
     }
 
     private static boolean hasInk(FramePump pump, int x, int y, int xmax, int ymax) {

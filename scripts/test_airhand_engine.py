@@ -1,4 +1,4 @@
-"""Opt-in check for a packaged offline engine and the original Airhand APK."""
+"""Opt-in checks of a packaged engine. No SMS, login or remote session."""
 import base64
 import json
 import os
@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import shutil
 import tempfile
+import time
 import unittest
 
 
@@ -18,10 +19,62 @@ class EngineAcceptance(unittest.TestCase):
             shutil.copyfile(os.environ["DROIDNEST_AIRHAND_APK"], modified)
             with modified.open("ab") as out:
                 out.write(b"X")
-            output = subprocess.run([os.environ["DROIDNEST_ENGINE_RUNTIME"], "session", str(modified),
-                                     "--web-session"], input="", text=True, capture_output=True, timeout=5)
-            self.assertNotEqual(output.returncode, 0)
-            self.assertEqual(json.loads(output.stdout)["error"]["code"], "engine_access_denied")
+            for flags, error in [
+                (["--web-session"], "engine_access_denied"),
+                (["--relay-session"], "engine_access_denied"),
+                (["--web-session", "--relay-session"], "invalid_arguments"),
+                (["--relay-session", "--web-session"], "invalid_arguments"),
+            ]:
+                output = subprocess.run([os.environ["DROIDNEST_ENGINE_RUNTIME"], "session",
+                                         str(modified), *flags], input="", text=True,
+                                        capture_output=True, timeout=5)
+                self.assertNotEqual(output.returncode, 0)
+                self.assertEqual(json.loads(output.stdout)["error"]["code"], error)
+
+    def test_relay_mode_starts_and_releases_its_private_socket(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = [os.environ["DROIDNEST_ENGINE_RUNTIME"], "session",
+                       os.environ["DROIDNEST_AIRHAND_APK"], "--relay-session"]
+            with subprocess.Popen(command, env={"TMPDIR": temp}, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(json.loads(child.stdout.readline())["event"], "ready")
+                    child.stdin.write('{"command":"start_activity"}\n')
+                    child.stdin.flush()
+                    self.assertEqual(json.loads(child.stdout.readline())["event"], "activity")
+                    self.assertEqual(json.loads(child.stdout.readline())["view"]["type"], "frame")
+                    sockets = list(Path(temp).rglob("dn-relay.sock"))
+                    self.assertEqual(len(sockets), 1)
+                    self.assertTrue(sockets[0].is_socket())
+                finally:
+                    result, _ = child.communicate('{"command":"shutdown"}\n', timeout=15)
+            self.assertEqual(child.returncode, 0)
+            self.assertEqual(json.loads(result.splitlines()[-1])["event"], "stopped")
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_relay_startup_cancelled_before_network_worker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = [os.environ["DROIDNEST_ENGINE_RUNTIME"], "session",
+                       os.environ["DROIDNEST_AIRHAND_APK"], "--relay-session"]
+            with subprocess.Popen(command, env={"TMPDIR": temp}, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(json.loads(child.stdout.readline())["event"], "ready")
+                    child.stdin.write('{"command":"start_activity"}\n')
+                    child.stdin.flush()
+                    deadline = time.monotonic() + 5
+                    while not list(Path(temp).glob("dn-*/work")):
+                        if time.monotonic() > deadline:
+                            self.fail("conversion did not start")
+                        time.sleep(0.01)
+                    child.stdin.close()
+                    child.wait(timeout=5)
+                    self.assertEqual(child.returncode, 0)
+                    self.assertEqual([json.loads(line)["event"] for line in child.stdout], ["stopped"])
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            self.assertEqual(list(Path(temp).iterdir()), [])
 
     def test_ready_owns_the_archive(self):
         with tempfile.TemporaryDirectory() as temp:

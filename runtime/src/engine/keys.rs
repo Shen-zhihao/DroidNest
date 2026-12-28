@@ -137,10 +137,15 @@ impl Session {
 pub(super) struct Broker(JoinHandle<io::Result<()>>);
 
 impl Broker {
-    pub fn start(listener: UnixListener, child: &mut Child) -> io::Result<Self> {
+    pub fn start(
+        listener: UnixListener,
+        child: &mut Child,
+        closed: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let deadline = Instant::now() + super::STARTUP;
         loop {
+            super::check_open(closed)?;
             match listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(false)?;
@@ -285,9 +290,15 @@ mod tests {
             ] {
                 java.arg("-D").arg(format!("{key}={}", path.display()));
             }
+            let live_challenge = class == "LoginRequestTest"
+                && std::env::var("DROIDNEST_LIVE_CHALLENGE").as_deref() == Ok("1");
+            if class == "ChallengeProbe" {
+                java.args(["-D", "ENABLE_WEB=yes"]);
+            }
             java.arg("-f")
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/worker.sb"))
                 .arg(&bin)
+                .arg(format!("-Ddroidnest.liveChallenge={live_challenge}"))
                 .current_dir(&dir)
                 .env_clear()
                 .env("HOME", &dir)
@@ -318,14 +329,20 @@ mod tests {
                 .arg(&archive);
             java
         };
-        if login {
-            let mut convert = command("ApkClasses").spawn().unwrap();
+        let run = |class: &str| {
+            let mut convert = command(class).spawn().unwrap();
             let result = super::super::wait(&mut convert, super::super::STARTUP);
             if result.is_err() {
                 let _ = convert.kill();
                 let _ = convert.wait();
             }
             result.unwrap();
+        };
+        if login {
+            if std::env::var("DROIDNEST_LIVE_CHALLENGE").as_deref() == Ok("1") {
+                run("ChallengeProbe");
+            }
+            run("ApkClasses");
         }
         let listener = UnixListener::bind(dir.join("dn.sock")).unwrap();
         let mut process = command(if login {
@@ -335,7 +352,11 @@ mod tests {
         })
         .spawn()
         .unwrap();
-        let broker = Broker::start(listener, &mut process);
+        let broker = Broker::start(
+            listener,
+            &mut process,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
         let result = super::super::wait(&mut process, std::time::Duration::from_secs(45));
         if result.is_err() {
             let _ = process.kill();

@@ -1,33 +1,48 @@
 package dev.droidnest.engine;
 
 import android.app.Activity;
-import org.robolectric.android.controller.ActivityController;
+import android.app.Application;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
-import android.view.KeyEvent;
 import android.view.KeyCharacterMap;
-import android.view.WindowManagerGlobal;
-import java.util.List;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewRootImpl;
 import android.view.ViewTreeObserver;
-import org.robolectric.util.ReflectionHelpers;
+import android.view.WindowManagerGlobal;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 final class FramePump {
-    private ActivityController<? extends Activity> controller;
-    private View root;
+    private static final int MAX_ACTIVITIES = 4;
+    private final ArrayDeque<ActivityController<?>> stack = new ArrayDeque<>();
     private final Bitmap bitmap;
     private final Canvas canvas;
 
-    FramePump(ActivityController<? extends Activity> controller) {
-        this.controller = controller;
-        root = controller.get().getWindow().getDecorView();
+    FramePump(ActivityController<?> controller) {
+        stack.push(controller);
+        View root = controller.get().getWindow().getDecorView();
         int width = root.getWidth();
         int height = root.getHeight();
         if (width <= 0 || height <= 0 || width > 1600 || height > 2400) {
@@ -38,22 +53,103 @@ final class FramePump {
     }
 
     void close() {
-        if (!controller.get().isDestroyed()) controller.pause().stop().destroy();
+        while (!stack.isEmpty()) {
+            var controller = stack.pop();
+            if (!controller.get().isDestroyed()) controller.close();
+        }
+    }
+
+    private ActivityController<?> top() {
+        if (stack.isEmpty()) throw new IllegalStateException("no active window");
+        return stack.getFirst();
+    }
+
+    private static boolean closeIfFinished(ActivityController<?> controller) {
+        if (controller.get().isDestroyed()) return true;
+        if (!controller.get().isFinishing()) return false;
+        controller.close();
+        return true;
+    }
+
+    // Robolectric registers missing activities when building a controller.
+    // Check the APK's declaration before loading or building anything.
+    static Class<? extends Activity> resolveActivity(Application app, Intent intent) {
+        var component = intent.getComponent();
+        String pkg = app.getPackageName();
+        if (component == null || !pkg.equals(component.getPackageName())
+                || (intent.getPackage() != null && !pkg.equals(intent.getPackage()))
+                || intent.getSelector() != null) return null;
+        try {
+            var info = app.getPackageManager().getActivityInfo(component, 0);
+            String process = Objects.requireNonNullElse(app.getApplicationInfo().processName, pkg);
+            if (!info.isEnabled() || !pkg.equals(info.packageName) || !component.getClassName().equals(info.name)
+                    || (info.processName != null && !process.equals(info.processName))) return null;
+            var loader = app.getClassLoader();
+            var resource = loader.getResource(info.name.replace('.', '/') + ".class");
+            if (resource == null || !(resource.openConnection() instanceof JarURLConnection jar)
+                    || !Files.isSameFile(Path.of(jar.getJarFileURL().toURI()), Path.of("application.jar"))) {
+                return null;
+            }
+            var type = Class.forName(info.name, false, loader);
+            return Activity.class.isAssignableFrom(type) ? type.asSubclass(Activity.class) : null;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return null;
+        } catch (ClassNotFoundException | IOException | URISyntaxException failure) {
+            throw new IllegalStateException("declared Activity unavailable", failure);
+        }
+    }
+
+    private void startActivities(WindowActivity shadow, Application app) {
+        // The shadow records starts newest first. Snapshot before lifecycle callbacks
+        // so launches made by a new Activity wait until the next frame boundary.
+        var starts = new ArrayDeque<Intent>();
+        for (Intent intent; (intent = shadow.getNextStartedActivity()) != null; ) {
+            shadow.getNextStartedActivityForResult(); // Discard the parallel record.
+            starts.push(new Intent(intent));
+        }
+        var active = top();
+        for (Intent intent : starts) {
+            var type = resolveActivity(app, intent);
+            if (type == null) continue;
+            // A start followed by finish replaces the caller, even at the limit.
+            stack.removeIf(FramePump::closeIfFinished);
+            if (stack.size() >= MAX_ACTIVITIES) break;
+            if (stack.peek() == active) active.topActivityResumed(false).pause().stop();
+            active = Robolectric.buildActivity(type, intent);
+            stack.push(active);
+            active.setup();
+        }
+    }
+
+    private void updateWindows() {
+        Activity current = top().get();
+        WindowActivity shadow = Shadow.extract(current);
+        if (shadow.peekNextStartedActivity() != null) startActivities(shadow, current.getApplication());
+        if (top().get() == current && shadow.recreateRequested()
+                && !current.isFinishing() && !current.isDestroyed()) {
+            var saved = new Bundle();
+            top().pause().stop().saveInstanceState(saved).destroy();
+            stack.pop();
+            stack.push(Robolectric.buildActivity(current.getClass(), current.getIntent()));
+            top().setup(saved);
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        }
+        var active = top();
+        stack.removeIf(FramePump::closeIfFinished);
+        while (top() != active) {
+            active = top();
+            active.restart().resume().visible().topActivityResumed(true);
+            if (closeIfFinished(active)) stack.pop();
+        }
     }
 
     byte[] frame(int elapsed) {
+        top(); // A zero-duration snapshot also requires a live window.
         for (int remaining = elapsed; remaining > 0; remaining -= 100) {
             ShadowLooper.idleMainLooper(Math.min(100, remaining), TimeUnit.MILLISECONDS);
-            WindowActivity shadow = org.robolectric.shadow.api.Shadow.extract(controller.get());
-            if (shadow.recreateRequested()) {
-                Activity current = controller.get();
-                var saved = new android.os.Bundle();
-                controller.pause().stop().saveInstanceState(saved).destroy();
-                controller = org.robolectric.Robolectric.buildActivity(current.getClass(), current.getIntent());
-                controller.setup(saved);
-                root = controller.get().getWindow().getDecorView();
-                ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-            }
+            updateWindows();
+            View root = top().get().getWindow().getDecorView();
+            bitmap.eraseColor(Color.TRANSPARENT);
             for (View window : windows()) {
                 int[] origin = new int[2];
                 window.getLocationOnScreen(origin);
@@ -64,7 +160,7 @@ final class FramePump {
             }
             // Software canvas drawing does not notify Android's render thread.
             // Dispatch registered callbacks only after the pixels are committed.
-            java.util.List<Runnable> callbacks = ReflectionHelpers.callInstanceMethod(
+            List<Runnable> callbacks = ReflectionHelpers.callInstanceMethod(
                     ViewTreeObserver.class, root.getViewTreeObserver(), "captureFrameCommitCallbacks");
             if (callbacks != null) callbacks.forEach(root::post);
         }
@@ -76,13 +172,13 @@ final class FramePump {
     }
 
     private List<View> windows() {
-        return WindowManagerGlobal.getInstance().getWindowViews().stream()
-                .filter(View::isShown).toList();
+        return WindowManagerGlobal.getInstance().getRootViews(top().get().getActivityToken()).stream()
+                .map(ViewRootImpl::getView).filter(View::isShown).toList();
     }
 
     private View target() {
         var windows = windows();
-        return windows.isEmpty() ? root : windows.getLast();
+        return windows.isEmpty() ? top().get().getWindow().getDecorView() : windows.getLast();
     }
 
     // Only the pinned phone build uses this worker. Its cold login page has
@@ -92,10 +188,10 @@ final class FramePump {
         int count = 0;
         for (int x = 40; x < 360; x += 4) {
             int pixel = bitmap.getPixel(x, 535);
-            if (android.graphics.Color.blue(pixel) - android.graphics.Color.red(pixel) > 120) count++;
+            if (Color.blue(pixel) - Color.red(pixel) > 120) count++;
         }
         int paper = bitmap.getPixel(15, 110);
-        return count > 60 && android.graphics.Color.red(paper) > 200;
+        return count > 60 && Color.red(paper) > 200;
     }
 
     int pixel(int x, int y) {
@@ -140,7 +236,8 @@ final class FramePump {
             int[] origin = new int[2];
             window.getLocationOnScreen(origin);
             event.offsetLocation(-origin[0], -origin[1]);
-            if (window == root) controller.get().dispatchTouchEvent(event);
+            Activity activity = top().get();
+            if (window == activity.getWindow().getDecorView()) activity.dispatchTouchEvent(event);
             else window.dispatchTouchEvent(event);
         } finally {
             event.recycle();

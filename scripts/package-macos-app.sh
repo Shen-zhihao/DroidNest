@@ -56,6 +56,7 @@ if (( with_engine )); then
   mv "$scratch/build/worker" "$resources/AndroidEngine"
   cp "$project_root/engine/worker.sb" "$resources/AndroidEngine/"
   cp "$project_root/engine/"{gradle.lockfile,README.md} "$resources/Licenses/"
+  cp "$project_root/engine/third-party/jcodec-LICENSE" "$resources/Licenses/"
   cp "$project_root/LICENSE" "$resources/Licenses/DroidNest"
   "$java_home/bin/jlink" --add-modules java.se,jdk.unsupported,jdk.zipfs,jdk.charsets,jdk.localedata,jdk.crypto.ec,jdk.management \
     --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output "$resources/Java"

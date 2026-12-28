@@ -15,6 +15,7 @@ MODES = {
     'android': 'AndroidSessionTest',
     'convert': 'ApkClasses',
     'frames': 'FramePumpTest',
+    'video': 'VideoTest',
     'controller': 'ControllerTest',
     'net': 'NetworkPolicyTest',
 }
@@ -35,7 +36,7 @@ def run(engine, mode, source, directory):
         archive.chmod(0o400)
         argument = str(archive)
 
-    if mode in ('android', 'frames', 'controller'):
+    if mode in ('android', 'frames', 'controller', 'video'):
         result = launch(engine, 'convert', argument, work, archive)
         if result:
             return result

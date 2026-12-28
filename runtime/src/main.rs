@@ -1,9 +1,15 @@
 mod engine;
+use engine::Network;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 use droidnest_runtime::protocol::{
     RuntimeActivityInfo, RuntimeCommand, RuntimeResponse, RuntimeSessionData, RuntimeSessionEvent,
@@ -14,7 +20,7 @@ use droidnest_runtime::{
 
 const USAGE: &str = "\
 Usage: droidnest-runtime inspect <apk-path>
-       droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
+       droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session | --relay-session]
        droidnest-runtime --help
        droidnest-runtime --version
 ";
@@ -49,9 +55,17 @@ fn main() -> ExitCode {
             }
         }
         Some("session") => {
-            let web =
-                arguments.len() > 2 && arguments.last().is_some_and(|arg| arg == "--web-session");
-            let arguments = &arguments[..arguments.len() - usize::from(web)];
+            let network = match arguments
+                .get(2..)
+                .and_then(|args| args.last())
+                .and_then(|flag| flag.to_str())
+            {
+                Some("--web-session") => Network::Web,
+                Some("--relay-session") => Network::Relay,
+                _ => Network::Offline,
+            };
+            let arguments =
+                &arguments[..arguments.len() - usize::from(network != Network::Offline)];
             let (storage_root, report) = match arguments {
                 [_, _] => (None, false),
                 [_, _, flag] if flag == "--native-report" => (None, true),
@@ -67,13 +81,13 @@ fn main() -> ExitCode {
                     return print_response(
                         RuntimeResponse::failure(
                             "invalid_arguments",
-                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]",
+                            "usage: droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session | --relay-session]",
                         ),
                         2,
                     );
                 }
             };
-            run_session(PathBuf::from(&arguments[1]), storage_root, report, web)
+            run_session(PathBuf::from(&arguments[1]), storage_root, report, network)
         }
         _ => print_response(
             RuntimeResponse::failure(
@@ -85,7 +99,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: bool) -> ExitCode {
+fn run_session(
+    path: PathBuf,
+    storage_root: Option<PathBuf>,
+    report: bool,
+    network: Network,
+) -> ExitCode {
     let snapshot = match engine::Snapshot::capture(&path) {
         Ok(snapshot) => snapshot,
         Err(_) => {
@@ -98,7 +117,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: 
             );
         }
     };
-    if web && snapshot.is_none() {
+    if network != Network::Offline && snapshot.is_none() {
         return print_session_event(
             RuntimeSessionEvent::failure(
                 "engine_access_denied",
@@ -142,14 +161,29 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: 
         return ExitCode::from(2);
     }
 
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut line = String::new();
+    let closed = Arc::new(AtomicBool::new(false));
+    // An online worker must notice a closed window during DEX conversion,
+    // broker startup and first-frame rendering. A rendezvous channel keeps
+    // queued protocol commands ahead of EOF for batch clients.
+    let mut lines: Box<dyn Iterator<Item = io::Result<String>>> = if network == Network::Offline {
+        Box::new(io::stdin().lock().lines())
+    } else {
+        let (tx, rx) = mpsc::sync_channel(0);
+        let closed = Arc::clone(&closed);
+        std::thread::spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+            closed.store(true, Ordering::Release);
+        });
+        Box::new(rx.into_iter())
+    };
     let mut services = RuntimeServiceState::new(storage_root);
     loop {
-        line.clear();
-        match input.read_line(&mut line) {
-            Ok(0) => {
+        match lines.next().transpose() {
+            Ok(None) => {
                 if !stop_worker(&mut worker) {
                     return ExitCode::FAILURE;
                 }
@@ -158,7 +192,7 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: 
                 }
                 return print_session_event(RuntimeSessionEvent::stopped(), 0);
             }
-            Ok(_) => match serde_json::from_str::<RuntimeCommand>(line.trim()) {
+            Ok(Some(line)) => match serde_json::from_str::<RuntimeCommand>(line.trim()) {
                 Ok(command) if command.command == "shutdown" => {
                     if !stop_worker(&mut worker) {
                         return ExitCode::FAILURE;
@@ -372,7 +406,12 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: 
                         continue;
                     }
 
-                    match engine::Worker::start(snapshot.as_ref(), &loaded_activity, web) {
+                    match engine::Worker::start(
+                        snapshot.as_ref(),
+                        &loaded_activity,
+                        network,
+                        &closed,
+                    ) {
                         Ok(Some((running, packet))) => {
                             let states = lifecycle.start().expect("loaded activity");
                             let mut view = RuntimeSessionEvent::view(packet.view);
@@ -387,6 +426,9 @@ fn run_session(path: PathBuf, storage_root: Option<PathBuf>, report: bool, web: 
                             continue;
                         }
                         Ok(None) => {}
+                        Err(_) if closed.load(Ordering::Acquire) => {
+                            return print_session_event(RuntimeSessionEvent::stopped(), 0);
+                        }
                         Err(_) => {
                             let event = RuntimeSessionEvent::failure(
                                 "engine_startup_failed",

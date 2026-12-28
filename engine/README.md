@@ -26,7 +26,9 @@ The offline interface enumeration service reports permission denied. The
 worker supports nine static JNI signatures including nullable strings, controller
 handles, session byte arrays and acknowledgements. Its guest event loop supports
 nonblocking event counters, epoll watches on those counters and timed futex
-waits. Internet datagram sockets return EPERM under both current policies.
+waits. Internet datagrams return EPERM in offline and web modes. The restricted
+relay option activates the [single-peer broker](../docs/runtime-protocol.md#permission-and-state-boundaries).
+The APK retains its own QUIC and certificate verification.
 
 ## Component inventory
 
@@ -38,6 +40,7 @@ objects, framework resources and Java runtime before distributing any engine.
 - [Unicorn](https://github.com/unicorn-engine/unicorn) includes GPL-2.0 code.
   The software CPU backend and its transitive components stay local to this
   experiment pending distribution review.
+- JCodec 0.2.5 decodes AVC in software. The local package includes its [license](third-party/jcodec-LICENSE).
 - The local build uses jlink to include JDK 21 modules. The JRE license files remain in the local bundle. No Android system image is used.
 
 ## Application startup check
@@ -103,8 +106,35 @@ python3 -B engine/run.py engine/build/engine net offline
 python3 -B engine/run.py engine/build/engine net web
 ```
 
-The packaged worker starts offline. Selecting web mode explicitly restarts the
-app, clears session data and allows outbound TCP port 443 for that run. This
-does not guarantee account login or a working relay. Never use production
-credentials in an experimental build. The development sandbox and local
+The desktop starts offline. Switching to web or restricted relay mode clears
+session data. Use dedicated test accounts. The development sandbox and local
 ad-hoc signature are for validation on the build machine.
+
+## Transport and rendering checks
+
+Run these after assembling the engine and exporting the variables above.
+The first two checks use local loopback and generated video, respectively.
+
+```sh
+cargo test --locked --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_relay_controller -- --ignored --nocapture
+python3 -B engine/run.py engine/build/engine video "$DROIDNEST_AIRHAND_APK"
+```
+
+The next checks contact the pinned build's services only when explicitly
+enabled. The first requires the original controller to exchange packets
+and receive an authentication rejection without supplying credentials.
+The second makes a public GET in a separate test process and verifies the
+original form's signature offline. The login POST never leaves the fixture.
+
+```sh
+DROIDNEST_LIVE_RELAY=1 cargo test --locked --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_relay_controller -- --ignored --nocapture
+DROIDNEST_LIVE_CHALLENGE=1 cargo test --locked --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_login_request -- --ignored --nocapture
+```
+
+The software surface accepts progressive 8-bit H.264 4:2:0 in Annex B format,
+with dimensions bounded by the configured macroblock grid. Timed releases
+display the latest decoded frame on the next canvas pass. There is no
+audio synchronization or hardware decoding. The relay UI requests a refresh
+every 100 ms, with busy ticks coalesced. This interval does not guarantee a
+specific frame rate. See the [compatibility matrix](../docs/compatibility-matrix.md)
+for the remaining authenticated checks.

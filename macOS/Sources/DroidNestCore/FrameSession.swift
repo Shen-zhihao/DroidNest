@@ -7,6 +7,12 @@ protocol FrameInputChannel {
 
 extension RustRuntimeSession: FrameInputChannel {}
 
+/// A confirmation belongs to one running worker, even if the same APK is reopened.
+public struct FrameSessionAccess: Equatable, Sendable {
+  public let sessionID = UUID()
+  public let mode: RuntimeNetworkMode
+}
+
 // One consumer owns the pipe. Slow guest callbacks cannot block AppKit or
 // reorder the following key presses. Shutdown retires queued input.
 @MainActor
@@ -17,14 +23,19 @@ final class FrameSession {
   }
 
   let process: Process
+  let access: FrameSessionAccess
   private let continuation: AsyncStream<Request>.Continuation
   private let consumer: Task<Void, Never>
   // Count the active request plus 32 waiting inputs, even before the consumer starts.
   private static let maxOutstanding = 1 + 32
   private var outstanding = 0
 
-  init(channel: sending any FrameInputChannel, process: Process) {
+  init(
+    channel: sending any FrameInputChannel, process: Process,
+    networkMode: RuntimeNetworkMode = .offline
+  ) {
     self.process = process
+    access = FrameSessionAccess(mode: networkMode)
     let (requests, continuation) = AsyncStream.makeStream(
       of: Request.self, bufferingPolicy: .bufferingOldest(Self.maxOutstanding))
     self.continuation = continuation

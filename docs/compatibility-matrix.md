@@ -127,12 +127,16 @@ unsupported operation and clean shutdown. The following checks were separate.
 | Session keys | AES rejected mismatched authenticated data. The EC private key stayed in the broker. Reopening the store within the same session returned the public certificate. A deleted handle failed and a replacement key signed successfully. |
 | Native controller | The original library generated and reused an identity. Two loopback runs in the offline sandbox produced distinct handles, connecting and disconnected events, empty session polls and normal stops. Calls on retired handles returned `notConnected`. |
 | Host | A slow refresh did not displace 32 queued keys. Session isolation and failure propagation passed. |
+| Restricted relay | The original controller used the APK endpoint and certificate pin. The live probe sent 5 datagrams and received 6, then reported an authentication rejection. A second run sent 4 and received 5 with the same result. The probe supplied no account token. |
+| Login challenge | A separate HTTPS probe fetched the public challenge. The offline APK signed that challenge and an independent verifier accepted the signature and rejected a modified message. The login POST stayed in the local fixture. |
+| Navigation | Explicit same-package launches preserved Intent extras, recreation and Back. The worker resolved the declared SessionActivity. No authenticated session was launched. |
+| Video | A local H.264 fixture ran through MediaCodec callbacks, Surface, TextureView and the software canvas. The check discarded one frame and verified pixel colors and the presentation timestamp of the next. |
+| Cancellation | Closing the input pipe during conversion stopped the network startup and removed its temporary directory. A separate packaged session created and released its private relay socket. |
 
-No SMS was requested. Account login, registration, remote consent, media and
-input on a remote device remain unverified. Both current sandbox modes deny
-UDP, so a live relay cannot connect. Completing this check requires a scoped
-transport, a dedicated test account and an authorized endpoint. Session keys
-are discarded at shutdown.
+No SMS was requested. Account login, authenticated relay registration, device
+consent, actual remote video, input and reconnect remain unverified. The
+current relay scope excludes alternative hosts and direct connections. Test
+with a dedicated account and a consenting endpoint. Keys are session-only.
 
 ### Local build and test scope
 

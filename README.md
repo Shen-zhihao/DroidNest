@@ -53,7 +53,7 @@ The installer includes a trimmed Java runtime. The build script looks for Gradle
 
 The full build keeps the Rust path for other APKs. Its JVM worker accepts only the [verified SHA-256 of Airhand 1.0.3](docs/compatibility-matrix.md). A matching version number alone is insufficient. Split packages, Google Play Services and the Play Store are unsupported.
 
-**Privacy and storage.** Use trusted APKs. Installed copies and the catalog are stored in `~/Library/Application Support/DroidNest/`. The Airhand worker starts offline. Enabling network access restarts it and allows outbound TCP port 443 for that session. UDP relay traffic remains blocked. Closing the window discards the worker's keys and preferences. Use a dedicated test account.
+**Privacy and storage.** Use trusted APKs. Installed copies and the catalog are stored in `~/Library/Application Support/DroidNest/`. The Airhand worker starts offline. Choose HTTPS for outbound TCP 443, or Restricted Relay for TCP 443 plus a single APK-defined UDP 4433 endpoint. Both require a confirmed restart. The original controller reached the live relay authentication gate. Account login and remote desktop operation still require verification. Closing the window discards the worker's keys and preferences. Use a dedicated test account.
 
 ## Try a sample
 

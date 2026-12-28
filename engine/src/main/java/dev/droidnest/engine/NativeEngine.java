@@ -39,7 +39,7 @@ public final class NativeEngine implements AutoCloseable {
         cpu.getMemory().setLibraryResolver(new AndroidResolver(23));
         vm = cpu.createDalvikVM();
         CheckedCall.installClassChecks(cpu);
-        // The API 23 libc has no getifaddrs. This guest has no network permission.
+        // The API 23 libc has no getifaddrs. Keep host interfaces private.
         var svc = cpu.getSvcMemory();
         cpu.getMemory().loadVirtualModule("libdroidnest_network.so", Map.of(
                 "getifaddrs", svc.registerSvc(new Arm64Svc("getifaddrs") {
@@ -131,6 +131,7 @@ public final class NativeEngine implements AutoCloseable {
         }
     }
 
+    GuestPoll guestPoll() { return (GuestPoll) cpu.getSyscallHandler(); }
     public int calls() { return calls; }
     public int logWrites() { return cpu.logWrites; }
 

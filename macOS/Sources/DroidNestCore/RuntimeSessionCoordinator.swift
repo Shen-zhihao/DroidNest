@@ -39,15 +39,27 @@ public final class RuntimeSessionCoordinator {
   }
 
   nonisolated private static func prepare(
-    _ session: sending RustRuntimeSession
+    _ session: sending RustRuntimeSession, input: FileHandle
   ) async throws -> sending (RustRuntimeSession, RustRuntimeSessionInfo) {
-    let info = try session.completeStartup()
+    let info = try await withTaskCancellationHandler {
+      try session.completeStartup()
+    } onCancel: {
+      // EOF requests shutdown even while the caller is waiting for the first frame.
+      try? input.close()
+    }
     return (session, info)
   }
 
-  public func startInBackground(for artifact: ApkArtifact, web: Bool = false) async throws
+  public func startInBackground(for artifact: ApkArtifact, web: Bool) async throws
     -> RustRuntimeSessionInfo
   {
+    try await startInBackground(for: artifact, networkMode: web ? .web : .offline)
+  }
+
+  public func startInBackground(
+    for artifact: ApkArtifact, networkMode: RuntimeNetworkMode = .offline
+  ) async throws -> RustRuntimeSessionInfo {
+    try Task.checkCancellation()
     stop(for: artifact.id)
     let storage = storageRootURL.appendingPathComponent(
       Self.storageDirectoryName(for: artifact), isDirectory: true)
@@ -55,7 +67,8 @@ public final class RuntimeSessionCoordinator {
     // Keep that ownership on MainActor, move the blocking handshake off it.
     let channel = RustRuntimeSession(locator: locator)
     try channel.startProcess(
-      apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage, web: web)
+      apkURL: URL(fileURLWithPath: artifact.sourcePath), storageRootURL: storage,
+      networkMode: networkMode)
     guard let input = channel.pendingInput, let process = channel.process else {
       throw RustRuntimeSessionError.runtimeFailed
     }
@@ -63,14 +76,25 @@ public final class RuntimeSessionCoordinator {
     defer {
       if pending[artifact.id] === input { pending.removeValue(forKey: artifact.id) }
     }
-    let (session, info) = try await Self.prepare(channel)
+    let (session, info): (RustRuntimeSession, RustRuntimeSessionInfo)
+    do {
+      (session, info) = try await Self.prepare(channel, input: input)
+    } catch {
+      guard pending[artifact.id] === input, !Task.isCancelled else { throw CancellationError() }
+      throw error
+    }
     guard pending[artifact.id] === input, !Task.isCancelled else {
       session.stop()
       throw CancellationError()
     }
     if case .frame = info.rootView {
-      frameSessions[artifact.id] = FrameSession(channel: session, process: process)
+      frameSessions[artifact.id] = FrameSession(
+        channel: session, process: process, networkMode: networkMode)
     } else {
+      guard networkMode == .offline else {
+        session.stop()
+        throw RustRuntimeSessionError.invalidResponse
+      }
       sessions[artifact.id] = session
     }
     infos[artifact.id] = info
@@ -104,6 +128,11 @@ public final class RuntimeSessionCoordinator {
     infos[artifactID]
   }
 
+  public func frameAccess(for artifactID: ApkArtifact.ID) -> FrameSessionAccess? {
+    guard let session = frameSessions[artifactID], session.process.isRunning else { return nil }
+    return session.access
+  }
+
   @discardableResult
   public func sendInput(_ input: RuntimeInputEvent, to artifactID: ApkArtifact.ID) throws
     -> RuntimeViewNode?
@@ -120,11 +149,24 @@ public final class RuntimeSessionCoordinator {
   }
 
   public func enqueueFrameInput(
-    _ input: RuntimeInputEvent, to id: UUID,
+    _ input: RuntimeInputEvent, to id: UUID, from source: FrameSessionAccess? = nil,
     completion: @escaping @MainActor @Sendable (Result<RuntimeViewNode?, Error>) -> Void
   ) {
     guard let session = frameSessions[id] else {
       completion(.failure(RustRuntimeSessionError.runtimeFailed))
+      return
+    }
+    if let source, source != session.access {
+      completion(.success(nil))
+      return
+    }
+    guard session.process.isRunning else {
+      stop(for: id)
+      completion(.failure(RustRuntimeSessionError.runtimeFailed))
+      return
+    }
+    if input.kind == "refresh", session.access.mode == .offline {
+      completion(.success(nil))
       return
     }
     session.enqueue(input) { [weak self, weak session] result in

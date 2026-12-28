@@ -51,7 +51,7 @@ public final class SessionMain extends AndroidSession {
                 pump.key(command[1]);
                 elapsed = command[1].equals("escape") ? 450 : 220;
             } else if (line.equals("refresh")) {
-                elapsed = 500;
+                elapsed = Boolean.getBoolean("droidnest.relay") ? 100 : 500;
             } else {
                 throw new IllegalArgumentException("invalid frame request");
             }

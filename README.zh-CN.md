@@ -53,7 +53,7 @@ cd DroidNest
 
 完整版本仍使用 Rust 路径处理其他 APK。只有 SHA-256 与[已验证的 Airhand 原包](docs/compatibility-matrix.md)一致时，才会启用独立的 JVM 进程。同版本号的其他构建也可能无法运行。目前不支持分包、Google Play 服务或 Play 商店。
 
-**数据与联网。** 请只打开可信的 APK。安装副本和应用目录保存在 `~/Library/Application Support/DroidNest/`。Airhand 默认离线，允许联网会重启应用，并仅在本次会话中放行出站 TCP 443。远控中继所需的 UDP 尚未开放。关窗后会话密钥和偏好设置会被清除。请仅使用专用测试账号。
+**数据与联网。** 请只打开可信的 APK。安装副本和应用目录保存在 `~/Library/Application Support/DroidNest/`。Airhand 默认离线，在窗口工具栏选择「仅 HTTPS」可放行 TCP 443。选择「受限中继」会额外允许原包指定的单个 UDP 4433 中继。切换需要确认重启，当前输入会清空。原版控制器已抵达真实中继的身份认证环节，账号登录和远程桌面仍待验收。关窗后会话密钥和偏好设置会被清除。请仅使用专用测试账号。
 
 ## 用示例验证
 

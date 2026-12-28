@@ -374,6 +374,10 @@ public struct RuntimeInputEvent: Codable, Equatable, Sendable {
   }
 }
 
+public enum RuntimeNetworkMode: CaseIterable, Sendable {
+  case offline, web, relay
+}
+
 // A session has one owner. The coordinator transfers a freshly started
 // channel to the main actor only after the initial handshake completes.
 public final class RustRuntimeSession {
@@ -406,7 +410,9 @@ public final class RustRuntimeSession {
     return try completeStartup()
   }
 
-  func startProcess(apkURL: URL, storageRootURL: URL?, web: Bool = false) throws {
+  func startProcess(apkURL: URL, storageRootURL: URL?, networkMode: RuntimeNetworkMode = .offline)
+    throws
+  {
     stop()
 
     guard let runtimeURL = resolveRuntime() else {
@@ -421,7 +427,11 @@ public final class RustRuntimeSession {
     if let storageRootURL {
       arguments.append(contentsOf: ["--storage-root", storageRootURL.path])
     }
-    if web { arguments.append("--web-session") }
+    switch networkMode {
+    case .offline: break
+    case .web: arguments.append("--web-session")
+    case .relay: arguments.append("--relay-session")
+    }
     process.arguments = arguments
     process.standardInput = inputPipe
     process.standardOutput = outputPipe

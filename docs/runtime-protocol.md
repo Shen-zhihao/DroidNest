@@ -6,7 +6,7 @@ The macOS host communicates with the Rust runtime through the `droidnest-runtime
 
 ```text
 droidnest-runtime inspect <apk-path>
-droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session | --relay-session]
 ```
 
 - `inspect` writes exactly one JSON object to stdout.
@@ -50,7 +50,7 @@ Failure (exit code `1` for inspection errors, `2` for invalid arguments):
 ## Runtime session
 
 ```text
-droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session]
+droidnest-runtime session <apk-path> [--storage-root <path>] [--native-report] [--web-session | --relay-session]
 ```
 
 The session inspects the APK, selects the DEX containing the MAIN/LAUNCHER Activity and emits `ready`. Neither `inspect` nor `ready` executes Application code. The first `start_activity` initializes the Application, runs the supported Activity entry path and follows up to four redirects, including redirects to the same class. A successful launch emits `created`, one `view`, `started` and `resumed`. The Activity can still have a diagnostic View.
@@ -362,11 +362,27 @@ A worker failure is terminal. It cannot retry on the interpreter.
 
 ### Permission and state boundaries
 
-Only a separate explicit start with `--web-session` allows TCP connections to
-port 443 and DNS resolution in the pinned Android worker. The scope is by
-port, not by domain. The converter stays offline. Other APKs receive
-`engine_access_denied` for this option. The desktop app requests confirmation,
-restarts the worker and forgets the grant when the session stops.
+The desktop starts offline. Selecting a network mode requires confirming a
+restart and clears the current form. The grant ends with that session.
+The command-line modes are mutually exclusive. Both require the pinned APK
+and return `engine_access_denied` for other inputs. The converter stays offline.
+
+| Option | Worker access |
+| --- | --- |
+| Neither | No internet sockets |
+| `--web-session` | DNS and outbound TCP 443 to any domain |
+| `--relay-session` | Web access plus a dedicated Unix socket for relay traffic |
+
+In relay mode the helper matches the UDP 4433 hostname in the pinned DEX to
+its HTTPS origin. It accepts one public IPv4 address, pinned for the session.
+Each of up to four streams maps to a connected UDP socket. The broker sends
+eight bytes containing the IPv4 address, remote port and local port in network
+order. Each following frame contains a two-byte big-endian length followed by
+1–65,507 bytes. Frames cannot select a destination. The JVM has no direct
+UDP access. Alternate routes, arbitrary peers and direct LAN access are outside
+this policy. Network startup watches stdin for closure during conversion,
+key service startup and first-frame rendering. Closing the window releases
+the worker and the relay broker.
 
 The Rust helper creates a private directory and calculates the approved
 digest before reporting ready. Only the verified snapshot is inspected and

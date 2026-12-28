@@ -28,6 +28,8 @@ final class GuestPoll extends ARM64SyscallHandler {
     private static final int EVENTFD2 = 19, EPOLL_CREATE1 = 20, EPOLL_CTL = 21, EPOLL_PWAIT = 22;
     private static final int FCNTL = 25, F_DUPFD_CLOEXEC = 1030, SOCKET = 198, SOCK_DGRAM = 2;
     private static final int FUTEX_WAIT_BITSET_PRIVATE = 0x89;
+    long relaySent;
+    long relayReceived;
     private final long epoch = System.nanoTime();
     private final SecureRandom random = new SecureRandom();
 
@@ -85,12 +87,41 @@ final class GuestPoll extends ARM64SyscallHandler {
 
     @Override
     protected boolean handleSyscall(Emulator<?> cpu, int number) {
-        // Neither offline nor web mode authorizes UDP. Report EPERM to the
-        // guest before the emulator tries to bind a host datagram socket.
+        // Keep Android's Unix domain log socket. Internet datagrams can only
+        // use the per-session broker. Never construct a host UDP socket here.
         if (number == SOCKET && (cpu.getContext().getIntArg(1) & 15) == SOCK_DGRAM
                 && (cpu.getContext().getIntArg(0) == 2 || cpu.getContext().getIntArg(0) == 10)) {
-            cpu.getBackend().reg_write(Arm64Const.UC_ARM64_REG_X0, -1L);
+            var ctx = cpu.getContext();
+            long value = -1;
+            if (Boolean.getBoolean("droidnest.relay")) {
+                if (ctx.getIntArg(0) != 2) value = -97;
+                else try {
+                    value = addFileIO(new RelayDatagram());
+                } catch (java.io.IOException error) {
+                    value = -101;
+                }
+            }
+            cpu.getBackend().reg_write(Arm64Const.UC_ARM64_REG_X0, value);
             return true;
+        }
+        // On ARM64, 200..212 are socket operations, 243 and 269 are
+        // recvmmsg and sendmmsg. An unsupported operation fails closed.
+        if ((number >= 200 && number <= 212) || number == 243 || number == 269
+                || number == FCNTL || number == 29) {
+            if (fdMap.get(cpu.getContext().getIntArg(0)) instanceof RelayDatagram relay) {
+                long value;
+                try {
+                    value = relay.operation(number, cpu.getContext());
+                    if (number == 211 && value > 0) relaySent++;
+                    if (number == 243 && value > 0) relayReceived += value;
+                    if (number == 212 && value > 0) relayReceived++;
+                } catch (java.io.IOException error) {
+                    relay.close();
+                    value = -5;
+                }
+                cpu.getBackend().reg_write(Arm64Const.UC_ARM64_REG_X0, value);
+                return true;
+            }
         }
         if ((number < EVENTFD2 || number > EPOLL_PWAIT) && number != FCNTL) return super.handleSyscall(cpu, number);
         var args = cpu.getContext();
@@ -145,17 +176,38 @@ final class GuestPoll extends ARM64SyscallHandler {
     }
 
     private static final class Watch {
-        final Counter counter;
+        final AndroidFileIO file;
         final int flags;
         final long data;
         long observed = -1;
-        Watch(Counter counter, Pointer event) {
-            this.counter = counter;
+        int delivered;
+        Watch(AndroidFileIO file, Pointer event) {
+            this.file = file;
             flags = event.getInt(0);
             data = event.getLong(8);
         }
-        boolean ready() {
-            return counter.count != 0 && ((flags & EDGE) == 0 || counter.version != observed);
+
+        int events(boolean consume) {
+            int ready;
+            long version;
+            if (file instanceof Counter counter) {
+                ready = counter.count == 0 ? 0 : EPOLLIN;
+                version = counter.version;
+            } else {
+                var relay = (RelayDatagram) file;
+                ready = relay.ready();
+                version = relay.receiveVersion;
+            }
+            ready &= flags | 8;
+            if ((flags & EDGE) == 0) return ready;
+            delivered &= ready;
+            if (version != observed) delivered &= ~EPOLLIN;
+            int changed = ready & ~delivered;
+            if (consume) {
+                delivered = ready;
+                observed = version;
+            }
+            return changed;
         }
     }
 
@@ -165,9 +217,10 @@ final class GuestPoll extends ARM64SyscallHandler {
         public void close() { }
         int control(int op, int fd, Pointer event) {
             if (!fdMap.containsKey(fd)) return -9;
-            if (!(fdMap.get(fd) instanceof Counter counter)) return -95;
+            var file = fdMap.get(fd);
+            if (!(file instanceof Counter) && !(file instanceof RelayDatagram)) return -95;
             Watch old = watches.get(fd);
-            boolean exists = old != null && old.counter == counter;
+            boolean exists = old != null && old.file == file;
             if (op == 1 && exists) return -17;
             if (op == 2 || op == 3) {
                 if (!exists) return -2;
@@ -177,8 +230,9 @@ final class GuestPoll extends ARM64SyscallHandler {
                 }
             } else if (op != 1) return -22;
             if (event == null) return -14;
-            Watch next = new Watch(counter, event);
-            if ((next.flags & ~(EDGE | RDHUP)) != EPOLLIN) return -95;
+            Watch next = new Watch(file, event);
+            int supported = EDGE | RDHUP | EPOLLIN | (file instanceof RelayDatagram ? 4 : 0);
+            if ((next.flags & ~supported) != 0) return -95;
             watches.put(fd, next);
             return 0;
         }
@@ -201,7 +255,7 @@ final class GuestPoll extends ARM64SyscallHandler {
         private boolean ready() {
             for (var entry : watches.entrySet()) {
                 Watch watch = entry.getValue();
-                if (fdMap.get(entry.getKey()) == watch.counter && watch.ready()) return true;
+                if (fdMap.get(entry.getKey()) == watch.file && watch.events(false) != 0) return true;
             }
             return false;
         }
@@ -212,11 +266,12 @@ final class GuestPoll extends ARM64SyscallHandler {
             int n = 0;
             for (var entry : watches.entrySet()) {
                 Watch watch = entry.getValue();
-                if (fdMap.get(entry.getKey()) != watch.counter || !watch.ready()) continue;
+                if (fdMap.get(entry.getKey()) != watch.file) continue;
+                int ready = watch.events(true);
+                if (ready == 0) continue;
                 // AArch64 aligns epoll_data_t to eight bytes.
-                events.setInt(n * 16L, EPOLLIN);
+                events.setInt(n * 16L, ready);
                 events.setLong(n * 16L + 8, watch.data);
-                watch.observed = watch.counter.version;
                 if (++n == limit) break;
             }
             return n;

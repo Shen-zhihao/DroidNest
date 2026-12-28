@@ -2,20 +2,45 @@ import AppKit
 import DroidNestCore
 import SwiftUI
 
+extension RuntimeNetworkMode {
+  var title: String {
+    switch self {
+    case .offline: "离线预览"
+    case .web: "仅 HTTPS"
+    case .relay: "受限中继"
+    }
+  }
+
+  var confirmationMessage: String {
+    let scope: String
+    switch self {
+    case .offline: return "重启会清空本次输入，并关闭网络访问。"
+    case .web: scope = "本次仅允许 TCP 443。"
+    case .relay: scope = "本次允许 TCP 443，UDP 4433 仅限原包指定的中继。"
+    }
+    return scope + "重启会清空本次输入。联网权限随关窗失效，下次默认离线。请仅用测试账号。登录和远程设备授权需另行完成。"
+  }
+}
+
 struct ActivityWindowView: View {
   @ObservedObject var model: AppModel
   let artifactID: ApkArtifact.ID
-  @State private var confirmWebChange = false
+  @State private var pendingChange: NetworkChange?
 
-  private var webEnabled: Bool { model.webSessions.contains(artifactID) }
+  private struct NetworkChange: Identifiable {
+    let session: FrameSessionAccess
+    let target: RuntimeNetworkMode
+    var id: UUID { session.sessionID }
+  }
 
   var body: some View {
+    let access = model.frameAccess(for: artifactID)
     Group {
       if model.starting.contains(artifactID) {
         ProgressView("正在重新启动应用…")
       } else if let runtimeView = model.runtimeView(for: artifactID) {
         RuntimeViewRenderer(node: runtimeView) { input in
-          model.sendInput(input, to: artifactID)
+          model.sendInput(input, to: artifactID, from: access)
         }
       } else {
         ContentUnavailableView(
@@ -29,45 +54,55 @@ struct ActivityWindowView: View {
     .background(Color(nsColor: .windowBackgroundColor))
     .background {
       KeyboardEventCapture { input in
-        model.sendInput(input, to: artifactID)
+        model.sendInput(input, to: artifactID, from: access)
       }
     }
     .navigationTitle(
       model.artifacts.first(where: { $0.id == artifactID })?.displayName ?? "Android Activity"
     )
-    .onDisappear { model.closeActivity(artifactID) }
-    .task(id: webEnabled) {
-      guard webEnabled else { return }
+    .onDisappear {
+      pendingChange = nil
+      model.closeActivity(artifactID)
+    }
+    .onChange(of: access) { pendingChange = nil }
+    .task(id: access) {
+      guard let access, access.mode != .offline else { return }
+      let interval = Duration.milliseconds(access.mode == .relay ? 100 : 500)
       while !Task.isCancelled {
-        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-        if !Task.isCancelled && webEnabled {
-          model.sendInput(RuntimeInputEvent(kind: "refresh"), to: artifactID)
-        }
+        do { try await Task.sleep(for: interval) } catch { return }
+        guard !Task.isCancelled else { return }
+        model.sendInput(RuntimeInputEvent(kind: "refresh"), to: artifactID, from: access)
       }
     }
-    .alert(webEnabled ? "重启并离线运行？" : "允许 Airhand 本次联网？", isPresented: $confirmWebChange) {
-      Button("取消", role: .cancel) {}
-      Button(webEnabled ? "离线重启" : "联网重启") {
-        let enable = !webEnabled
-        Task { await model.changeWebAccess(for: artifactID, enabled: enable) }
-      }
-    } message: {
-      if webEnabled {
-        Text("离线重启会结束本次会话并清空已输入的内容。")
-      } else {
-        Text("重启会清空已输入的内容。本次联网仅放行 TCP 443，请仅使用测试账号。独立设备授权、登录和远控仍待验收。关闭窗口后会话将清除，下次默认离线。")
-      }
+    .alert(item: $pendingChange) { change in
+      Alert(
+        title: Text("以“\(change.target.title)”模式重启 Airhand？"),
+        message: Text(change.target.confirmationMessage),
+        primaryButton: .destructive(Text("确认重启")) {
+          Task {
+            await model.changeNetworkMode(
+              for: artifactID, from: change.session, to: change.target)
+          }
+        },
+        secondaryButton: .cancel(Text("取消"))
+      )
     }
     .toolbar {
       ToolbarItem(placement: .principal) {
-        if case .frame = model.runtimeView(for: artifactID) {
-          Button(
-            webEnabled ? "联网测试" : "离线预览", systemImage: webEnabled ? "network" : "network.slash"
-          ) {
-            confirmWebChange = true
+        if let access {
+          Menu {
+            ForEach(RuntimeNetworkMode.allCases, id: \.self) { mode in
+              Button(mode.title) {
+                pendingChange = NetworkChange(session: access, target: mode)
+              }
+              .disabled(mode == access.mode)
+            }
+          } label: {
+            Label(
+              access.mode.title, systemImage: access.mode == .offline ? "network.slash" : "network")
           }
           .labelStyle(.titleAndIcon)
-          .help(webEnabled ? "重启并离线运行" : "允许本次联网测试")
+          .help("切换网络模式并重启 Airhand")
         } else if let activity = model.runtimeActivityInfo(for: artifactID) {
           Text(activity.className)
             .font(.callout.monospaced())

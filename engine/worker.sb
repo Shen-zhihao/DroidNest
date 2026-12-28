@@ -3,6 +3,8 @@
 (import "system.sb")
 (deny network*)
 (allow network-outbound (literal (string-append (param "WORK") "/dn.sock")))
+(if (equal? (param "ENABLE_RELAY") "yes")
+    (allow network-outbound (literal (string-append (param "WORK") "/dn-relay.sock"))))
 (deny process-fork)
 (allow process-exec (literal (param "JAVA")))
 (allow signal (target self))

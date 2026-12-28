@@ -1,10 +1,15 @@
 //! Local development backend. Only the verified input copy reaches a guest VM.
 #[cfg(unix)]
 mod keys;
+#[cfg(unix)]
+mod relay;
+#[cfg(all(test, target_os = "macos"))]
+mod relay_test;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -17,10 +22,19 @@ const APPROVED: &str = "22322606040d817a3f4ac85c3e0d132f8dcd307e375fe67d65630e6b
 const MAX_PNG: usize = 655_360;
 const STARTUP: Duration = Duration::from_secs(45);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    Offline,
+    Web,
+    Relay,
+}
+
 pub struct Worker {
     child: Child,
     #[cfg(unix)]
     broker: Option<keys::Broker>,
+    #[cfg(unix)]
+    _relay: Option<relay::Broker>,
     frames: Receiver<io::Result<Packet>>,
     calls: u32,
 }
@@ -30,9 +44,21 @@ pub struct Packet {
     pub calls: u32,
 }
 
+fn check_open(closed: &AtomicBool) -> io::Result<()> {
+    if closed.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 fn wait(child: &mut Child, timeout: Duration) -> io::Result<()> {
+    wait_open(child, timeout, &AtomicBool::new(false))
+}
+
+fn wait_open(child: &mut Child, timeout: Duration, closed: &AtomicBool) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
+        check_open(closed)?;
         if let Some(status) = child.try_wait()? {
             return if status.success() {
                 Ok(())
@@ -167,7 +193,8 @@ impl Worker {
     pub fn start(
         snapshot: Option<&Snapshot>,
         activity: &LoadedActivity,
-        web: bool,
+        network: Network,
+        closed: &AtomicBool,
     ) -> io::Result<Option<(Self, Packet)>> {
         let Some(snapshot) = snapshot else {
             return Ok(None);
@@ -202,8 +229,13 @@ impl Worker {
             ] {
                 command.arg("-D").arg(format!("{key}={}", val.display()));
             }
-            if web && class == "SessionMain" {
+            let session = class == "SessionMain";
+            if session && network != Network::Offline {
                 command.args(["-D", "ENABLE_WEB=yes"]);
+            }
+            let allow_relay = session && network == Network::Relay;
+            if allow_relay {
+                command.args(["-D", "ENABLE_RELAY=yes"]);
             }
             let cp = std::env::join_paths([
                 engine.clone(),
@@ -215,6 +247,7 @@ impl Worker {
                 .arg("-f")
                 .arg(&profile)
                 .arg(&java)
+                .arg(format!("-Ddroidnest.relay={allow_relay}"))
                 .args([
                     "-Xmx1536m",
                     "-Xverify:all",
@@ -232,19 +265,26 @@ impl Worker {
                 .arg(archive);
             Ok(command)
         };
+        check_open(closed)?;
         let mut convert = builder("ApkClasses")?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()?;
-        if let Err(error) = wait(&mut convert, STARTUP) {
+        if let Err(error) = wait_open(&mut convert, STARTUP, closed) {
             let _ = convert.kill();
             let _ = convert.wait();
             return Err(error);
         }
+        check_open(closed)?;
         let deadline = Instant::now() + STARTUP;
         let mut command = builder("SessionMain")?;
         #[cfg(unix)]
         let listener = std::os::unix::net::UnixListener::bind(work.join("dn.sock"))?;
+        #[cfg(unix)]
+        let relay = (network == Network::Relay)
+            .then(|| relay::Broker::start(&work, archive))
+            .transpose()?;
+        check_open(closed)?;
         let mut child = command
             .arg(&activity.application_class)
             .arg(&activity.class_name)
@@ -266,14 +306,17 @@ impl Worker {
             child,
             #[cfg(unix)]
             broker: None,
+            #[cfg(unix)]
+            _relay: relay,
             frames,
             calls: 0,
         };
         #[cfg(unix)]
         {
-            worker.broker = Some(keys::Broker::start(listener, &mut worker.child)?);
+            worker.broker = Some(keys::Broker::start(listener, &mut worker.child, closed)?);
         }
-        let initial = worker.next(deadline.saturating_duration_since(Instant::now()))?;
+        let initial = worker.next(deadline.saturating_duration_since(Instant::now()), closed)?;
+        check_open(closed)?;
         Ok(Some((worker, initial)))
     }
 
@@ -292,11 +335,25 @@ impl Worker {
         Ok(())
     }
 
-    fn next(&mut self, timeout: Duration) -> io::Result<Packet> {
-        let packet = self
-            .frames
-            .recv_timeout(timeout)
-            .map_err(io::Error::other)??;
+    fn next(&mut self, timeout: Duration, closed: &AtomicBool) -> io::Result<Packet> {
+        let deadline = Instant::now() + timeout;
+        let packet = loop {
+            check_open(closed)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self
+                .frames
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+            }
+        };
         #[cfg(unix)]
         if self.broker.as_ref().is_some_and(keys::Broker::ended) {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -314,7 +371,8 @@ impl Worker {
         };
         let stdin = self.child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writeln!(stdin, "{line}")?;
-        self.next(Duration::from_secs(5)).map(Some)
+        self.next(Duration::from_secs(5), &AtomicBool::new(false))
+            .map(Some)
     }
 }
 
@@ -343,6 +401,7 @@ mod tests {
             let worker = Worker {
                 child,
                 broker: None,
+                _relay: None,
                 frames: mpsc::channel().1,
                 calls: 1,
             };

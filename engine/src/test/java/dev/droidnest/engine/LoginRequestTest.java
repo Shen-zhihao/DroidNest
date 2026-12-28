@@ -23,10 +23,11 @@ import java.util.Base64;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
-// Offline, test classpath only. Exercise the real form and signing path with
-// synthetic input. Never return a login success or issue a network request.
+// Test classpath only. The optional live challenge is a fixed GET with no
+// credentials. The form submission always remains in this process.
 public final class LoginRequestTest extends AndroidSession {
-    private static final String CHALLENGE = "x".repeat(96);
+    private volatile String challenge = "x".repeat(96);
+    private boolean live;
     private static final String PHONE = "1".repeat(11);
     private static final String CODE = "2".repeat(6);
     private volatile int challenges;
@@ -35,13 +36,30 @@ public final class LoginRequestTest extends AndroidSession {
 
     public static void main(String[] args) throws Exception {
         System.setProperty("droidnest.sessionKeys", "true");
-        start(Path.of(args[0]), "app.airhand.android.AirhandApp",
-                "app.airhand.android.ui.MainActivity", LoginRequestTest.class);
+        try {
+            start(Path.of(args[0]), "app.airhand.android.AirhandApp",
+                    "app.airhand.android.ui.MainActivity", LoginRequestTest.class);
+        } catch (Throwable failure) {
+            failure.printStackTrace();
+            System.exit(1);
+        }
         System.exit(0);
     }
 
     @Override
     protected void onActivity(FramePump pump) throws Exception {
+        live = Boolean.getBoolean("droidnest.liveChallenge");
+        if (live) {
+            Path reply = Path.of("challenge.json");
+            try {
+                challenge = new JSONObject(java.nio.file.Files.readString(reply)).getString("challenge");
+                if (!challenge.matches("[A-Za-z0-9_-]{96}")) throw new AssertionError("invalid challenge");
+            } catch (org.json.JSONException malformed) {
+                throw new AssertionError("bad challenge response");
+            } finally {
+                java.nio.file.Files.deleteIfExists(reply);
+            }
+        }
         URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
             protected URLConnection openConnection(URL url) { return new OfflineConnection(url); }
         } : null);
@@ -59,7 +77,8 @@ public final class LoginRequestTest extends AndroidSession {
             throw new AssertionError("expected one signed submission, challenges=" + challenges
                     + " submissions=" + submissions);
         }
-        System.out.println("login: original form signed one offline request, fixture returned 401");
+        System.out.println("login: verified original form signature, live challenge=" + live
+                + ", local fixture returned 401");
     }
 
     private static void enter(FramePump pump, int y, String text) {
@@ -71,7 +90,7 @@ public final class LoginRequestTest extends AndroidSession {
         }
     }
 
-    private static boolean verify(String device, byte[] point, byte[] signature) throws Exception {
+    private boolean verify(String device, byte[] point, byte[] signature) throws Exception {
         if (point.length != 65 || point[0] != 4) return false;
         var curve = AlgorithmParameters.getInstance("EC", "SunEC");
         curve.init(new ECGenParameterSpec("secp256r1"));
@@ -79,7 +98,7 @@ public final class LoginRequestTest extends AndroidSession {
         var spec = new ECPublicKeySpec(coordinates, curve.getParameterSpec(ECParameterSpec.class));
         var verifier = Signature.getInstance("SHA256withECDSA", "SunEC");
         verifier.initVerify(KeyFactory.getInstance("EC", "SunEC").generatePublic(spec));
-        String payload = String.join("\n", "likedesk/installation/v1", "login", device, PHONE, CHALLENGE);
+        String payload = String.join("\n", "likedesk/installation/v1", "login", device, PHONE, challenge);
         byte[] message = payload.getBytes(StandardCharsets.UTF_8);
         verifier.update(message);
         if (!verifier.verify(signature)) return false;
@@ -113,7 +132,7 @@ public final class LoginRequestTest extends AndroidSession {
                     var decoder = Base64.getUrlDecoder();
                     signed = PHONE.equals(body.getString("phone")) && CODE.equals(body.getString("code"))
                             && !body.getString("device_id").isBlank()
-                            && CHALLENGE.equals(proof.getString("challenge"))
+                            && challenge.equals(proof.getString("challenge"))
                             && verify(body.getString("device_id"), decoder.decode(proof.getString("key")),
                                     decoder.decode(proof.getString("signature")));
                 } catch (Exception malformed) {
@@ -127,7 +146,7 @@ public final class LoginRequestTest extends AndroidSession {
 
         public InputStream getInputStream() {
             if (getResponseCode() != HTTP_OK) throw new AssertionError("unexpected response");
-            String json = "{\"challenge\":\"" + CHALLENGE + "\"}";
+            String json = "{\"challenge\":\"" + challenge + "\"}";
             return new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
         }
 

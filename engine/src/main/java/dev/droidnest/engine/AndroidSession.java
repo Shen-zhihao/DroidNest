@@ -30,7 +30,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.Properties;
 
 @RunWith(AndroidSession.Runner.class)
-@Config(sdk = 35, shadows = WindowActivity.class, qualifiers = "zh-rCN-w400dp-h760dp-normal-notlong-port-mdpi")
+@Config(sdk = 35, shadows = {WindowActivity.class, VideoTexture.class, VideoTexture.Output.class,
+        VideoTexture.Stream.class, VideoCodec.class}, qualifiers = "zh-rCN-w400dp-h760dp-normal-notlong-port-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 @LazyApplication(LazyApplication.LazyLoad.ON)
@@ -121,6 +122,7 @@ public class AndroidSession {
         org.robolectric.shadows.ShadowChoreographer.setPaused(true);
         org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
         if (Boolean.getBoolean("droidnest.sessionKeys")) SessionKeys.install();
+        VideoCodec.install();
         GuestBridge.open(archive());
         try {
             ApplicationLifecycleMonitorRegistry.getInstance().addLifecycleCallback(callback);
