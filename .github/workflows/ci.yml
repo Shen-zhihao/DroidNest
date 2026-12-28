@@ -7,15 +7,21 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # Avoid the hosted arm64 queue while still compiling both Apple Silicon targets.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test Swift package
         working-directory: macOS
         run: swift test
-      - name: Check macOS-specific Rust targets
+      - name: Build Swift host for Apple Silicon
+        working-directory: macOS
+        run: swift build --arch arm64
+      - name: Check Rust targets for Apple Silicon
         working-directory: runtime
-        run: cargo check --locked --all-targets
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check --locked --all-targets --target aarch64-apple-darwin
   rust:
     runs-on: ubuntu-latest
     steps:
