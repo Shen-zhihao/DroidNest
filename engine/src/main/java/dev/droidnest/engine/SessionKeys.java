@@ -14,6 +14,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.Key;
+import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.KeyStoreSpi;
 import java.security.Provider;
@@ -36,14 +37,17 @@ import javax.crypto.SecretKey;
 public final class SessionKeys extends Provider {
     private static DataInputStream input;
     private static DataOutputStream output;
-    private static final Map<String, Handle> handles = new HashMap<>();
+    private static final Map<String, SessionKey> handles = new HashMap<>();
 
     private SessionKeys() {
-        super("AndroidKeyStore", "1.0", "DroidNest session-only AES handles");
+        super("AndroidKeyStore", "1.0", "DroidNest session-only key handles");
         put("KeyStore.AndroidKeyStore", Store.class.getName());
         put("KeyGenerator.AES", Generator.class.getName());
         put("Cipher.AES/GCM/NoPadding", SessionCipher.class.getName());
         put("Cipher.AES/GCM/NoPadding SupportedKeyClasses", Handle.class.getName());
+        put("KeyPairGenerator.EC", SessionSigning.Generator.class.getName());
+        put("Signature.SHA256withECDSA", SessionSigning.class.getName());
+        put("Signature.SHA256withECDSA SupportedKeyClasses", SessionSigning.SigningKey.class.getName());
     }
 
     public static void install() {
@@ -62,16 +66,20 @@ public final class SessionKeys extends Provider {
         Security.addProvider(new SessionKeys());
     }
 
-    static final class Handle implements SecretKey {
+    abstract static class SessionKey implements Key {
         final int id;
         final long created = System.currentTimeMillis();
-        Handle(int id) { this.id = id; }
-        public String getAlgorithm() { return "AES"; }
+        SessionKey(int id) { this.id = id; }
         public String getFormat() { return null; }
         public byte[] getEncoded() { return null; }
-        private Object writeReplace() throws NotSerializableException {
+        protected final Object writeReplace() throws NotSerializableException {
             throw new NotSerializableException("session key");
         }
+    }
+
+    static final class Handle extends SessionKey implements SecretKey {
+        Handle(int id) { super(id); }
+        public String getAlgorithm() { return "AES"; }
     }
 
     static synchronized byte[] exchange(int operation, int id, byte[] iv, byte[] aad, byte[] body) {
@@ -95,6 +103,8 @@ public final class SessionKeys extends Provider {
                 case 3 -> body.length + 16;
                 case 4 -> body.length - 16;
                 case 5, 6 -> 0;
+                case 7 -> 4 + 65; // handle + uncompressed P-256 point
+                case 8 -> size >= 8 && size <= 72 ? size : -1; // DER signature
                 default -> throw new ProviderException("unknown key operation");
             };
             if (size < 0 || size != expected) throw new ProviderException("key operation rejected");
@@ -107,8 +117,24 @@ public final class SessionKeys extends Provider {
     }
 
     private static void delete(String alias) {
-        Handle old = handles.remove(alias);
+        SessionKey old = handles.remove(alias);
         if (old != null) exchange(5, old.id, new byte[12], new byte[0], new byte[0]);
+    }
+
+    static void replace(String alias, SessionKey key) {
+        synchronized (handles) {
+            delete(alias);
+            handles.put(alias, key);
+        }
+    }
+
+    static boolean supportedPolicy(KeyGenParameterSpec requested) {
+        return (requested.getKeySize() == -1 || requested.getKeySize() == 256)
+                && !requested.isUserAuthenticationRequired() && !requested.isStrongBoxBacked()
+                && !requested.isUserConfirmationRequired() && !requested.isUserPresenceRequired()
+                && !requested.isUnlockedDeviceRequired() && requested.getAttestationChallenge() == null
+                && requested.getKeyValidityStart() == null && requested.getKeyValidityForOriginationEnd() == null
+                && requested.getKeyValidityForConsumptionEnd() == null && requested.getMaxUsageCount() == -1;
     }
 
     public static final class Generator extends KeyGeneratorSpi {
@@ -122,12 +148,7 @@ public final class SessionKeys extends Provider {
                     || requested.getPurposes() != (KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     || !Arrays.equals(requested.getBlockModes(), new String[]{"GCM"})
                     || !Arrays.equals(requested.getEncryptionPaddings(), new String[]{"NoPadding"})
-                    || (requested.getKeySize() != -1 && requested.getKeySize() != 256)
-                    || requested.isUserAuthenticationRequired() || requested.isStrongBoxBacked()
-                    || requested.isUserConfirmationRequired() || requested.isUserPresenceRequired()
-                    || requested.isUnlockedDeviceRequired() || requested.getAttestationChallenge() != null
-                    || requested.getKeyValidityStart() != null || requested.getKeyValidityForOriginationEnd() != null
-                    || requested.getKeyValidityForConsumptionEnd() != null || requested.getMaxUsageCount() != -1
+                    || !supportedPolicy(requested)
                     || !requested.isRandomizedEncryptionRequired()) {
                 throw new InvalidAlgorithmParameterException("unsupported session key policy");
             }
@@ -138,9 +159,8 @@ public final class SessionKeys extends Provider {
             if (alias == null) throw new IllegalStateException("missing key policy");
             synchronized (handles) {
                 int id = ByteBuffer.wrap(exchange(1, 0, new byte[12], new byte[0], new byte[0])).getInt();
-                delete(alias);
                 Handle key = new Handle(id);
-                handles.put(alias, key);
+                replace(alias, key);
                 return key;
             }
         }
@@ -158,6 +178,18 @@ public final class SessionKeys extends Provider {
             synchronized (handles) { return handles.get(alias); }
         }
         public void engineDeleteEntry(String alias) { synchronized (handles) { delete(alias); } }
+        public KeyStore.Entry engineGetEntry(String alias, KeyStore.ProtectionParameter protection)
+                throws KeyStoreException {
+            if (protection != null) throw new KeyStoreException("unsupported key protection");
+            synchronized (handles) {
+                SessionKey entry = handles.get(alias);
+                if (entry == null) return null;
+                if (entry instanceof SessionSigning.SigningKey signing) {
+                    return new KeyStore.PrivateKeyEntry(signing, new Certificate[]{signing.certificate});
+                }
+                return new KeyStore.SecretKeyEntry((Handle) entry);
+            }
+        }
         public boolean engineIsKeyEntry(String alias) { return engineContainsAlias(alias); }
         public boolean engineContainsAlias(String alias) { synchronized (handles) { return handles.containsKey(alias); } }
         public int engineSize() { synchronized (handles) { return handles.size(); } }
@@ -165,13 +197,26 @@ public final class SessionKeys extends Provider {
             synchronized (handles) { return Collections.enumeration(java.util.List.copyOf(handles.keySet())); }
         }
         public Date engineGetCreationDate(String alias) {
-            Handle key = (Handle) engineGetKey(alias, null);
+            SessionKey key = (SessionKey) engineGetKey(alias, null);
             return key == null ? null : new Date(key.created);
         }
-        public Certificate engineGetCertificate(String alias) { return null; }
-        public Certificate[] engineGetCertificateChain(String alias) { return null; }
+        public Certificate engineGetCertificate(String alias) {
+            return engineGetKey(alias, null) instanceof SessionSigning.SigningKey key ? key.certificate : null;
+        }
+        public Certificate[] engineGetCertificateChain(String alias) {
+            Certificate certificate = engineGetCertificate(alias);
+            return certificate == null ? null : new Certificate[]{certificate};
+        }
         public boolean engineIsCertificateEntry(String alias) { return false; }
-        public String engineGetCertificateAlias(Certificate certificate) { return null; }
+        public String engineGetCertificateAlias(Certificate certificate) {
+            synchronized (handles) {
+                for (var entry : handles.entrySet()) {
+                    if (entry.getValue() instanceof SessionSigning.SigningKey key
+                            && key.certificate.equals(certificate)) return entry.getKey();
+                }
+                return null;
+            }
+        }
         public void engineSetCertificateEntry(String alias, Certificate value) throws KeyStoreException {
             throw new KeyStoreException("imports disabled");
         }

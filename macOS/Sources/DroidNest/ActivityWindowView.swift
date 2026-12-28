@@ -52,8 +52,11 @@ struct ActivityWindowView: View {
         Task { await model.changeWebAccess(for: artifactID, enabled: enable) }
       }
     } message: {
-      Text(
-        webEnabled ? "本次会话和输入内容将被清除。" : "重启后允许原包通过 TCP 443 访问网络。请仅使用测试账号。登录与远控尚未验证，关窗后清除会话，下次默认离线。")
+      if webEnabled {
+        Text("离线重启会结束本次会话并清空已输入的内容。")
+      } else {
+        Text("重启会清空已输入的内容。本次联网仅放行 TCP 443，请仅使用测试账号。独立设备授权、登录和远控仍待验收。关闭窗口后会话将清除，下次默认离线。")
+      }
     }
     .toolbar {
       ToolbarItem(placement: .principal) {

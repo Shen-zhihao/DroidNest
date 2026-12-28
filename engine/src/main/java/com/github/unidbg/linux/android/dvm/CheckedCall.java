@@ -3,6 +3,7 @@ package com.github.unidbg.linux.android.dvm;
 import com.github.unidbg.AndroidEmulator;
 import com.github.unidbg.Emulator;
 import com.github.unidbg.arm.Arm64Svc;
+import com.github.unidbg.linux.android.dvm.array.ByteArray;
 import unicorn.Arm64Const;
 
 // Package access is intentional. The public wrappers clear pending exceptions
@@ -45,6 +46,12 @@ public final class CheckedCall {
                 DvmObject<?> local = vm.getObject(result.intValue());
                 if (local instanceof StringObject text) return text.getValue();
                 throw new IllegalStateException("invalid JNI string reference");
+            }
+            if (method.endsWith(")[B")) {
+                if (result.intValue() == 0) return null;
+                DvmObject<?> local = vm.getObject(result.intValue());
+                if (local instanceof ByteArray bytes) return bytes.getValue().clone();
+                throw new IllegalStateException("invalid JNI byte array reference");
             }
             if (method.endsWith(")I")) return result.intValue();
             if (method.endsWith(")J")) return result.longValue();

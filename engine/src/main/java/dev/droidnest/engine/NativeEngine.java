@@ -35,6 +35,7 @@ public final class NativeEngine implements AutoCloseable {
     public NativeEngine(Path apk) {
         this.apk = apk;
         cpu = new Cpu();
+        cpu.getSyscallHandler().setEnableThreadDispatcher(true);
         cpu.getMemory().setLibraryResolver(new AndroidResolver(23));
         vm = cpu.createDalvikVM();
         CheckedCall.installClassChecks(cpu);
@@ -85,7 +86,8 @@ public final class NativeEngine implements AutoCloseable {
     static boolean supports(String descriptor) {
         return switch (descriptor) {
             case "()I", "(Ljava/lang/String;)V", "(Ljava/lang/String;)J",
-                    "(JLjava/lang/String;)Ljava/lang/String;", "(JI)Ljava/lang/String;", "(J)V" -> true;
+                    "(Ljava/lang/String;)Ljava/lang/String;", "(JLjava/lang/String;)Ljava/lang/String;",
+                    "(JI)Ljava/lang/String;", "(JII)[B", "(JII)V", "(J)V" -> true;
             default -> false;
         };
     }
@@ -151,6 +153,11 @@ public final class NativeEngine implements AutoCloseable {
 
         Cpu() {
             super("droidnest", new File("guest"), List.of(new Unicorn2Factory(false)));
+        }
+
+        @Override
+        protected GuestPoll createSyscallHandler(com.github.unidbg.memory.SvcMemory memory) {
+            return new GuestPoll(memory);
         }
 
         @Override

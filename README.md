@@ -49,11 +49,11 @@ The installer includes a trimmed Java runtime. The build script looks for Gradle
 | [Kotlin Compose](samples/compose/) | Rust | Material 3 buttons, `remember` state and conditional content |
 | [JNI counter](samples/jni/) | Rust | Two buttons update a counter through ARM64 native code |
 | [JNI strings](samples/strings/) | Rust | Unicode text and UTF-16 and modified UTF-8 length checks |
-| Airhand 1.0.3 | Full local engine | Finder launch, real Compose login screen, numeric input, validation and language switching |
+| Airhand 1.0.3 | Full local engine | Finder launch, original Compose login form, numeric input, language switching, offline signature verification and controller startup/shutdown |
 
 The full build keeps the Rust path for other APKs. Its JVM worker accepts only the [verified SHA-256 of Airhand 1.0.3](docs/compatibility-matrix.md). A matching version number alone is insufficient. Split packages, Google Play Services and the Play Store are unsupported.
 
-**Privacy and storage.** Use trusted APKs. Installed copies and the catalog are stored in `~/Library/Application Support/DroidNest/`. The Airhand worker starts offline. Enabling network access restarts it and allows outbound TCP port 443 for that session. Closing the window discards the worker's keys and preferences. Use a dedicated test account.
+**Privacy and storage.** Use trusted APKs. Installed copies and the catalog are stored in `~/Library/Application Support/DroidNest/`. The Airhand worker starts offline. Enabling network access restarts it and allows outbound TCP port 443 for that session. UDP relay traffic remains blocked. Closing the window discards the worker's keys and preferences. Use a dedicated test account.
 
 ## Try a sample
 

@@ -23,7 +23,10 @@ The native probe resolves the original ELF in the ARM64 guest, checks JNI entry,
 pending exceptions and return PC, counts log writes without exporting log text,
 and compares a separate exported integer result with the APK's implementation.
 The offline interface enumeration service reports permission denied. The
-worker supports six static JNI signatures including controller handles and strings.
+worker supports nine static JNI signatures including nullable strings, controller
+handles, session byte arrays and acknowledgements. Its guest event loop supports
+nonblocking event counters, epoll watches on those counters and timed futex
+waits. Internet datagram sockets return EPERM under both current policies.
 
 ## Component inventory
 
@@ -81,13 +84,20 @@ DROIDNEST_RUNTIME_PATH="$DROIDNEST_ENGINE_RUNTIME" ./scripts/verify-real-apk.sh 
 ```
 
 The separate probe `python3 -B engine/run.py engine/build/engine controller "$DROIDNEST_AIRHAND_APK"`
-checks the original disconnected controller paths. It contains no account,
-SMS request or remote connection. The key service test uses synthetic data.
+checks the APK's identity round trip, starts its native controller twice against
+a loopback address with networking denied, observes connecting and disconnected
+events and checks that stopped handles no longer accept commands.
+
+The key service tests use synthetic data. The login test drives both fields of
+the original form offline. A test-only HTTPS handler supplies a challenge and
+returns HTTP 401. An independent JCA provider checks the installation signature
+and rejects a changed challenge. No credentials or SMS requests leave the test.
+The test classes are excluded from the packaged engine.
 
 ```sh
 export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
 export DROIDNEST_ENGINE_TEST_CLASSES="$PWD/engine/build/engine"
-cargo test --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_keystore -- --ignored
+cargo test --locked --manifest-path runtime/Cargo.toml --bin droidnest-runtime java_ -- --ignored
 python3 -B engine/run.py engine/build/engine net offline
 # Optional network policy probe. This sends an HTTPS HEAD to Maven Central.
 python3 -B engine/run.py engine/build/engine net web

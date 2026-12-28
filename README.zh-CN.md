@@ -49,11 +49,11 @@ cd DroidNest
 | [Kotlin Compose](samples/compose/) | Rust | Material 3 按钮、`remember` 状态和条件内容 |
 | [JNI 计数器](samples/jni/) | Rust | 两个按钮通过 ARM64 原生代码更新计数 |
 | [JNI 字符串](samples/strings/) | Rust | 显示 Unicode 文本，验证 UTF-16 和修改版 UTF-8 的长度 |
-| Airhand 1.0.3 | 完整本地引擎 | 访达双击启动、真实 Compose 登录页、数字输入、表单校验和语言切换 |
+| Airhand 1.0.3 | 完整本地引擎 | 访达双击启动、原版 Compose 登录页、数字输入、语言切换、离线登录请求验签和控制器启停 |
 
 完整版本仍使用 Rust 路径处理其他 APK。只有 SHA-256 与[已验证的 Airhand 原包](docs/compatibility-matrix.md)一致时，才会启用独立的 JVM 进程。同版本号的其他构建也可能无法运行。目前不支持分包、Google Play 服务或 Play 商店。
 
-**数据与联网。** 请只打开可信的 APK。安装副本和应用目录保存在 `~/Library/Application Support/DroidNest/`。Airhand 默认离线，允许联网会重启应用，并仅在本次会话中放行出站 TCP 443。关窗后会话密钥和偏好设置会被清除。请仅使用专用测试账号。
+**数据与联网。** 请只打开可信的 APK。安装副本和应用目录保存在 `~/Library/Application Support/DroidNest/`。Airhand 默认离线，允许联网会重启应用，并仅在本次会话中放行出站 TCP 443。远控中继所需的 UDP 尚未开放。关窗后会话密钥和偏好设置会被清除。请仅使用专用测试账号。
 
 ## 用示例验证
 

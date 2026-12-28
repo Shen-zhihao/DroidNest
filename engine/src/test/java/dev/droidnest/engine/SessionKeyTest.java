@@ -11,6 +11,11 @@ import org.robolectric.annotation.Config;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.ProviderException;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -26,7 +31,7 @@ public final class SessionKeyTest {
             for (var failure : result.getFailures()) failure.getException().printStackTrace(System.out);
             System.exit(1);
         }
-        System.out.println("session key: round trip, opaque handle, authentication and removal verified");
+        System.out.println("session key: AES, EC signing, entry lookup and removal verified");
         System.exit(0);
     }
 
@@ -66,5 +71,55 @@ public final class SessionKeyTest {
         }
         store.deleteEntry(alias);
         if (store.getKey(alias, null) != null) throw new AssertionError("live key after removal");
+        verifySigning(store, provider, alias);
+    }
+
+    private static void verifySigning(KeyStore store, String provider, String alias) throws Exception {
+        var generator = KeyPairGenerator.getInstance("EC", provider);
+        generator.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256).build());
+        var pair = generator.generateKeyPair();
+        KeyStore reopened = KeyStore.getInstance(provider);
+        reopened.load(null);
+        var entry = (KeyStore.PrivateKeyEntry) reopened.getEntry(alias, null);
+        if (entry.getPrivateKey().getEncoded() != null
+                || !(pair.getPublic() instanceof ECPublicKey pub)
+                || !pub.equals(entry.getCertificate().getPublicKey())) {
+            throw new AssertionError("invalid signing entry");
+        }
+        entry.getCertificate().verify(pub);
+        var signature = Signature.getInstance("SHA256withECDSA");
+        signature.initSign(entry.getPrivateKey());
+        byte[] message = "session test".getBytes(StandardCharsets.UTF_8);
+        signature.update(message);
+        byte[] proof = signature.sign();
+        var verifier = Signature.getInstance("SHA256withECDSA", "SunEC");
+        verifier.initVerify(pub);
+        verifier.update(message);
+        if (!verifier.verify(proof)) throw new AssertionError("signature verification failed");
+        verifier.update((byte) 1);
+        if (verifier.verify(proof)) throw new AssertionError("wrong message verified");
+        store.deleteEntry(alias);
+        if (reopened.containsAlias(alias)) throw new AssertionError("deleted entry retained");
+        try {
+            signature.update(message);
+            signature.sign();
+            throw new AssertionError("deleted handle signed");
+        } catch (ProviderException expected) {
+            if (expected.getCause() != null) throw expected;
+        }
+        // A broken broker must not pass the revoked-handle check.
+        var replacement = generator.generateKeyPair();
+        signature.initSign(replacement.getPrivate());
+        signature.update(message);
+        byte[] replacementProof = signature.sign();
+        verifier.initVerify(replacement.getPublic());
+        verifier.update(message);
+        if (!verifier.verify(replacementProof)) throw new AssertionError("replacement key failed");
+        verifier.initVerify(pub);
+        verifier.update(message);
+        if (verifier.verify(replacementProof)) throw new AssertionError("old key reused");
+        store.deleteEntry(alias);
     }
 }

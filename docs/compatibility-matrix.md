@@ -116,15 +116,23 @@ remote control was exercised.
 
 ## Online acceptance remains open
 
-The original JNI controller rejected an empty configuration. For an unused
-64-bit handle, it returned the `notConnected` error, no queued event and a
-normal stop. These are disconnected-path tests. No relay login or remote
-input was attempted. The session key test used only synthetic records and
-confirmed that the guest receives a handle, authenticated data can be read,
-a mismatched context is rejected and deletion invalidates the handle.
-The optional web policy was tested separately with a dependency repository.
-There was no SMS request or account login. Remote control also requires
-native transport, media, permissions and a consenting test device.
+On December 28, 2026, the pinned Airhand 1.0.3 APK rendered its login page
+with the local worker. The verifier reported a complete lifecycle, no first
+unsupported operation and clean shutdown. The following checks were separate.
+
+| Check | Evidence |
+| --- | --- |
+| Login service | A sandboxed HTTPS GET to the APK's configured installation challenge endpoint returned HTTP 200 with the expected challenge format. No phone number or code was sent. |
+| Original login form | The offline test entered synthetic digits and captured one signed submission. SunEC verified the signature against the submitted public key and rejected a modified challenge. The fixture returned HTTP 401. |
+| Session keys | AES rejected mismatched authenticated data. The EC private key stayed in the broker. Reopening the store within the same session returned the public certificate. A deleted handle failed and a replacement key signed successfully. |
+| Native controller | The original library generated and reused an identity. Two loopback runs in the offline sandbox produced distinct handles, connecting and disconnected events, empty session polls and normal stops. Calls on retired handles returned `notConnected`. |
+| Host | A slow refresh did not displace 32 queued keys. Session isolation and failure propagation passed. |
+
+No SMS was requested. Account login, registration, remote consent, media and
+input on a remote device remain unverified. Both current sandbox modes deny
+UDP, so a live relay cannot connect. Completing this check requires a scoped
+transport, a dedicated test account and an authorized endpoint. Session keys
+are discarded at shutdown.
 
 ### Local build and test scope
 

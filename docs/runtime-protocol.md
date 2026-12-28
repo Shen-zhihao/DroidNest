@@ -376,9 +376,13 @@ converted on the engine path. A failure to prepare the copy returns
 produce a successful `destroyed` transition.
 
 The session-scoped AndroidKeyStore subset connects to a separate local
-Unix socket. Its AES-256-GCM keys live in the Rust process and the guest
-uses opaque handles. The single-part operation limits are 64 KiB of data
-and 1 KiB of authenticated context. No guest keys are saved to disk.
+Unix socket. The Rust process holds up to 16 keys across AES-256-GCM and
+P-256 signing. The worker receives opaque handles. AES operations accept up
+to 64 KiB of data and 1 KiB of authenticated context. The EC generator accepts
+the signing purpose and SHA-256 digest. It exposes a self-signed certificate
+for public key lookup. SHA256withECDSA signs up to 64 KiB per operation and
+returns a DER signature. Deleting the entry invalidates its handle.
+The broker does not persist private key material.
 Closing a session discards its credentials and preferences. Hardware-backed
 keys, attestation, persistent account restoration and general Android
 Keystore behavior remain unsupported.

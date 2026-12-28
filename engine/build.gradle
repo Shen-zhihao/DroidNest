@@ -21,6 +21,7 @@ dependencies {
     implementation 'org.ow2.asm:asm:9.11.1'
     implementation 'org.ow2.asm:asm-commons:9.11.1'
     implementation 'org.ow2.asm:asm-tree:9.11.1'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.81'
     implementation 'junit:junit:4.13.2'
     implementation('org.robolectric:robolectric:4.16.1') {
         exclude group: 'androidx.test'
