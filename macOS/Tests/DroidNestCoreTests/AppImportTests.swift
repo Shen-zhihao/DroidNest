@@ -1,10 +1,12 @@
 import AppKit
+import Combine
 import DroidNestCore
 import Foundation
 import Testing
 
 @testable import DroidNest
 
+@Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct AppImportTests {
   private struct Inspector: ApkPackageInspecting {
@@ -75,10 +77,13 @@ struct AppImportTests {
 
     @MainActor
     func waitForImports() async throws {
-      let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-      while model.isImporting && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
+      // The model clears this flag once the entire import queue has drained.
+      // Use the suite's timeout so concurrent subprocess startups on CI do
+      // not consume an arbitrary per-import polling deadline.
+      for await importing in model.$isImporting.values {
+        if !importing { break }
       }
+      try Task.checkCancellation()
       try #require(!model.isImporting)
     }
 
